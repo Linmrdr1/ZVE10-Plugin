@@ -5,15 +5,35 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
     zvp_runtime_t *rt = zvp_runtime_get();
     if (rt && rt->bridge.canvas_ready) {
         int32_t w = area->x2 - area->x1 + 1;
+        int32_t h = area->y2 - area->y1 + 1;
         bool rot180 = zvp_input_is_ui_rotated_180(&rt->input);
+        uint64_t t0 = rt->palette.dragging ? zvp_monotonic_ms() : 0u;
         zvp_bridge_blit_argb8888(&rt->bridge,
                                  area->x1, area->y1,
                                  area->x2, area->y2,
                                  (const uint32_t *)px_map,
                                  w,
                                  rot180);
+        if (rt->palette.dragging) {
+            uint32_t bms = (uint32_t)(zvp_monotonic_ms() - t0);
+            uint32_t px = (uint32_t)(w * h);
+            if (bms > rt->ui.pal_drag_max_blit_ms) rt->ui.pal_drag_max_blit_ms = bms;
+            if (px  > rt->ui.pal_drag_max_blit_px) rt->ui.pal_drag_max_blit_px = px;
+        }
         if (lv_display_flush_is_last(disp)) {
+            uint64_t s0 = rt->palette.dragging ? zvp_monotonic_ms() : 0u;
             zvp_bridge_commit_sprite(&rt->bridge);
+            if (rt->palette.dragging) {
+                uint32_t sms = (uint32_t)(zvp_monotonic_ms() - s0);
+                if (sms > rt->ui.pal_drag_max_spr_ms) rt->ui.pal_drag_max_spr_ms = sms;
+            }
+            static uint32_t s_dirty_logs = 0u;
+            if (s_dirty_logs < 12u && !(w == ZVP_SCREEN_WIDTH && h == 80)) {
+                s_dirty_logs++;
+                zvp_logf("[perf] dirty flush #%u: rect=(%d,%d)-(%d,%d) %dx%d",
+                         (unsigned)s_dirty_logs, (int)area->x1, (int)area->y1,
+                         (int)area->x2, (int)area->y2, (int)w, (int)h);
+            }
         }
     }
     lv_display_flush_ready(disp);
@@ -23,7 +43,7 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
     zvp_runtime_t *rt = zvp_runtime_get();
-    if (!rt || (!rt->input.menu_visible && !rt->input.mini_widget_visible)) {
+    if (!rt || !zvp_input_has_active_overlay(&rt->input)) {
         data->point.x = 0;
         data->point.y = 0;
         data->state = LV_INDEV_STATE_RELEASED;
@@ -83,7 +103,7 @@ int zvp_lvgl_port_init(zvp_lvgl_port_t *port, zvp_native_bridge_t *br)
     lv_indev_set_type(port->indev_touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(port->indev_touch, lvgl_touch_read_cb);
     lv_indev_set_mode(port->indev_touch, LV_INDEV_MODE_EVENT);
-    lv_indev_set_scroll_limit(port->indev_touch, 16u);
+    lv_indev_set_scroll_limit(port->indev_touch, 8u);
 
     port->indev_keypad = lv_indev_create();
     lv_indev_set_type(port->indev_keypad, LV_INDEV_TYPE_KEYPAD);
@@ -104,19 +124,34 @@ void zvp_lvgl_port_push_key(zvp_lvgl_port_t *port, uint32_t lv_key)
     port->pending_key_pressed = true;
 }
 
-void zvp_lvgl_port_tick_and_render(zvp_lvgl_port_t *port)
+void zvp_lvgl_port_advance_tick(zvp_lvgl_port_t *port, uint32_t now_ms)
 {
     if (!port || !port->initialized) {
         return;
     }
-    uint32_t now = (uint32_t)zvp_monotonic_ms();
-    uint32_t delta = now - port->last_tick_ms;
+    uint32_t delta = now_ms - port->last_tick_ms;
     if (delta > 0u) {
         if (delta > 200u) {
             delta = 33u;
         }
         lv_tick_inc(delta);
-        port->last_tick_ms = now;
+        port->last_tick_ms = now_ms;
+    }
+}
+
+void zvp_lvgl_port_render(zvp_lvgl_port_t *port)
+{
+    if (!port || !port->initialized) {
+        return;
     }
     lv_timer_handler();
+}
+
+void zvp_lvgl_port_tick_and_render(zvp_lvgl_port_t *port)
+{
+    if (!port || !port->initialized) {
+        return;
+    }
+    zvp_lvgl_port_advance_tick(port, (uint32_t)zvp_monotonic_ms());
+    zvp_lvgl_port_render(port);
 }

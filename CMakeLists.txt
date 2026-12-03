@@ -1,11 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
-project(zve10plugin LANGUAGES C CXX)
+project(zve10plugin LANGUAGES C CXX ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 14)
 
 option(ZVP_BUILD_HOST_TESTS "构建主机端单元测试" OFF)
+option(ZVP_LANG_EN "构建英文版 UI 插件" OFF)
 
 # 与宿主单元测试共享的纯 C 逻辑源文件（无相机平台强耦合）
 set(ZVP_LOGIC_SOURCES
@@ -14,6 +15,14 @@ set(ZVP_LOGIC_SOURCES
     src/zvp_recovery.c
     src/zvp_input_hook.c
     src/zvp_sound.c
+    src/zvp_aspect.c
+    src/zvp_craw.c
+    src/zvp_hires.c
+    src/zvp_opengate.c
+    src/zvp_lut.c
+    src/zvp_color_cal.c
+    src/zvp_palette.c
+    src/zvp_menu_touch.c
 )
 
 # 相机端完整运行时注入库 libzve10plugin.so（仅在完整构建时编译 LVGL）
@@ -53,16 +62,35 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/dl_stub.ver
     )
 
+    if(ZVP_LANG_EN)
+        set(ZVP_FONT_SOURCES
+            src/zvp_font_en24.c
+            src/zvp_font_en20.c
+            src/zvp_font_en18.c
+        )
+    else()
+        set(ZVP_FONT_SOURCES
+            src/zvp_font_zh24.c
+            src/zvp_font_zh20.c
+            src/zvp_font_zh18.c
+        )
+    endif()
+
     add_library(zve10plugin SHARED
         ${ZVP_LOGIC_SOURCES}
-        src/zvp_font_zh24.c
-        src/zvp_font_zh18.c
+        src/zvp_mtf_trampoline.S
+        ${ZVP_FONT_SOURCES}
         src/zvp_native_bridge.c
         src/zvp_lvgl_port.c
         src/zvp_ui.c
         src/zvp_fopen_hook.c
+        src/zvp_capture_probe.c
         src/zvp_entry.c
     )
+
+    if(ZVP_LANG_EN)
+        target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_EN=1)
+    endif()
 
     target_include_directories(zve10plugin PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -117,4 +145,17 @@ if(ZVP_BUILD_HOST_TESTS)
     target_compile_options(test_zvp_logic PRIVATE -Wall -Wextra -Werror)
     target_link_libraries(test_zvp_logic PRIVATE m)
     add_test(NAME zvp_logic_tests COMMAND test_zvp_logic)
+
+    add_executable(test_zvp_en_smoke
+        tests/test_zvp_en_smoke.c
+        ${ZVP_LOGIC_SOURCES}
+    )
+    target_include_directories(test_zvp_en_smoke PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    target_compile_definitions(test_zvp_en_smoke PRIVATE ZVP_HOST_TEST=1 ZVP_LANG_EN=1)
+    target_compile_options(test_zvp_en_smoke PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_zvp_en_smoke PRIVATE m)
+    add_test(NAME zvp_en_smoke_tests COMMAND test_zvp_en_smoke)
 endif()

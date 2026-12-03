@@ -4,6 +4,14 @@
 #include "zvp_core.h"
 #include "zvp_abi.h"
 #include "zvp_sound.h"
+#include "zvp_aspect.h"
+#include "zvp_craw.h"
+#include "zvp_hires.h"
+#include "zvp_opengate.h"
+#include "zvp_lut.h"
+#include "zvp_color_cal.h"
+#include "zvp_palette.h"
+#include "zvp_menu_touch.h"
 #include "lvgl.h"
 
 #ifdef __cplusplus
@@ -29,8 +37,14 @@ typedef struct zvp_native_bridge {
     void *layer_obj;
     void *canvas_widget; /* 分配 0x400 字节的 GEN_CacheInsImg 实例 */
     void *bmp_obj;       /* grm::bmp::BitmapImpl* */
+    void *gfx_img;       /* libra::ImageData::sys_getImageData() 缓存，避免每帧查表 */
+    void *widget_system; /* ux::wgtsys::WidgetSystem* */
     uint32_t layer_id;
     uint32_t res_id;
+    uint32_t ws_orig_step;
+    uint64_t ws_orig_interval_us;
+    bool ws_timing_valid;
+    bool ws_fast_active;
 
     /* 克隆的 vtable（含前 2 个 RTTI/offset-to-top 负偏移槽）用于挂接常驻 ticker Widget::onAnimate */
     uintptr_t cloned_vtable[66];
@@ -40,8 +54,17 @@ typedef struct zvp_native_bridge {
 
 int zvp_bridge_init_platform(zvp_wifi5g_platform_ops_t *out_wifi_ops,
                              zvp_gate_ops_t *out_gate_ops);
+int zvp_bridge_init_craw_ops(zvp_craw_platform_ops_t *out_craw_ops);
+int zvp_bridge_init_hires_ops(zvp_hires_platform_ops_t *out_ops);
+int zvp_bridge_init_opengate_ops(zvp_opengate_platform_ops_t *out_ops);
+int zvp_bridge_init_lut_ops(zvp_lut_platform_ops_t *out_lut_ops);
+int zvp_bridge_init_color_cal_ops(zvp_color_cal_platform_ops_t *out_ops);
+int zvp_bridge_init_menu_touch_ops(zvp_menu_touch_ops_t *out_ops);
+bool zvp_runtime_should_handle_native_touch(void);
+void zvp_bridge_cleanup_internal_drive_b(void);
 int zvp_bridge_ensure_ticker(zvp_native_bridge_t *br);
 void zvp_bridge_stop_ticker(zvp_native_bridge_t *br);
+void zvp_bridge_set_fast_cadence(zvp_native_bridge_t *br, bool fast);
 int zvp_bridge_ensure_canvas(zvp_native_bridge_t *br);
 void zvp_bridge_set_overlay_visible(zvp_native_bridge_t *br, bool visible);
 void zvp_bridge_blit_argb8888(zvp_native_bridge_t *br,
@@ -72,6 +95,8 @@ typedef struct zvp_lvgl_port {
 } zvp_lvgl_port_t;
 
 int zvp_lvgl_port_init(zvp_lvgl_port_t *port, zvp_native_bridge_t *br);
+void zvp_lvgl_port_advance_tick(zvp_lvgl_port_t *port, uint32_t now_ms);
+void zvp_lvgl_port_render(zvp_lvgl_port_t *port);
 void zvp_lvgl_port_tick_and_render(zvp_lvgl_port_t *port);
 void zvp_lvgl_port_push_key(zvp_lvgl_port_t *port, uint32_t lv_key);
 
@@ -83,19 +108,40 @@ void zvp_lvgl_port_push_key(zvp_lvgl_port_t *port, uint32_t lv_key);
 #define ZVP_MINI_WIDGET_W 252
 #define ZVP_MINI_WIDGET_H 46
 
+#define ZVP_PAL_WIN_X      8
+#define ZVP_PAL_WIN_Y      162
+#define ZVP_PAL_WIN_W      216
+#define ZVP_PAL_WIN_H      258
+#define ZVP_PAL_PAD_SIZE   206
+#define ZVP_PAL_PICKER_X   230
+#define ZVP_PAL_PICKER_Y   ZVP_PAL_WIN_Y
+#define ZVP_PAL_PICKER_W   112
+#define ZVP_PAL_PICKER_H   ZVP_PAL_WIN_H
+
 typedef enum {
-    ZVP_PAGE_CREATIVE_LOOK = 0,
-    ZVP_PAGE_LUT = 1,
-    ZVP_PAGE_WIFI5G = 2,
-    ZVP_PAGE_FILE_SHARE = 3,
-    ZVP_PAGE_CUSTOM_SHUTTER = 4,
+    ZVP_PAGE_LUT = 0,
+    ZVP_PAGE_CUSTOM_SHUTTER = 1,
+    ZVP_PAGE_ASPECT_RATIO = 2,
+    ZVP_PAGE_1080P_OVERSAMPLE = 3,
+    ZVP_PAGE_OPEN_GATE = 4,
     ZVP_PAGE_COLOR_CAL = 5,
-    ZVP_PAGE_ASPECT_RATIO = 6,
-    ZVP_PAGE_USB_REC = 7,
-    ZVP_PAGE_1080P_OVERSAMPLE = 8,
+    ZVP_PAGE_ZOOM_LEVER = 6,
+    ZVP_PAGE_2K_CRAW = 7,
+    ZVP_PAGE_USB_REC = 8,
     ZVP_PAGE_SETTINGS = 9,
     ZVP_PAGE_COUNT
 } zvp_ui_page_t;
+
+typedef enum {
+    ZVP_LUT_CAT_SONY = 0,
+    ZVP_LUT_CAT_FUJI = 1,
+    ZVP_LUT_CAT_HASSEL = 2,
+    ZVP_LUT_CAT_RICOH = 3,
+    ZVP_LUT_CAT_LUMIX = 4,
+    ZVP_LUT_CAT_ARRI = 5,
+    ZVP_LUT_CAT_OTHER = 6,
+    ZVP_LUT_CAT_COUNT = 7
+} zvp_lut_cat_e;
 
 typedef struct zvp_ui {
     bool built;
@@ -111,13 +157,11 @@ typedef struct zvp_ui {
     lv_obj_t *right_panel;
     lv_obj_t *pages[ZVP_PAGE_COUNT];
 
-    /* 5GHz Wi-Fi 页控件 */
+    /* 设置页 5GHz Wi-Fi 开关控件 */
     lv_obj_t *btn_wifi_card;
     lv_obj_t *badge_wifi5g;
     lv_obj_t *lbl_wifi5g_badge;
     lv_obj_t *lbl_wifi_status;
-    lv_obj_t *ch_grid;
-    lv_obj_t *ch_btns[ZVP_WIFI5G_CHANNEL_COUNT];
 
     /* 自定义快门音页控件 */
     lv_obj_t *btn_shutter_enable;
@@ -142,6 +186,52 @@ typedef struct zvp_ui {
     lv_obj_t *lbl_mini_play;
     lv_obj_t *btn_mini_next;
 
+    /* 自定义纵横比页控件 */
+    lv_obj_t *btn_aspect_enable;
+    lv_obj_t *badge_aspect_enable;
+    lv_obj_t *lbl_aspect_badge;
+    lv_obj_t *lbl_aspect_status;
+    lv_obj_t *aspect_grid;
+    lv_obj_t *aspect_btns[ZVP_ASPECT_PRESET_COUNT];
+    lv_obj_t *btn_aspect_style;
+    lv_obj_t *lbl_aspect_style;
+    lv_obj_t *btn_aspect_guide;
+    lv_obj_t *lbl_aspect_guide;
+    lv_obj_t *btn_aspect_par;
+    lv_obj_t *lbl_aspect_par;
+
+    /* 实时取景纵横比遮罩底层容器（位于菜单/小悬浮窗之下） */
+    lv_obj_t *aspect_layer;
+    lv_obj_t *aspect_bars[4];   /* top, bottom, left, right */
+    lv_obj_t *aspect_frame_box; /* 中空构图外框线 */
+    lv_obj_t *aspect_thirds[4]; /* 三分构图线（2 竖 2 横） */
+
+    /* 2K cRAW 纯内存录制页控件 */
+    lv_obj_t *btn_craw_mode;
+    lv_obj_t *badge_craw_mode;
+    lv_obj_t *lbl_craw_mode_badge;
+    lv_obj_t *lbl_craw_mode_desc;
+    lv_obj_t *btn_craw_pool;
+    lv_obj_t *lbl_craw_pool;
+    lv_obj_t *btn_craw_snap;
+    lv_obj_t *lbl_craw_snap;
+    lv_obj_t *btn_craw_uninstall;
+    lv_obj_t *lbl_craw_uninstall;
+    lv_obj_t *lbl_craw_telem_1;
+    lv_obj_t *lbl_craw_telem_2;
+
+    /* 4.9K 超采 1080p 页控件 */
+    lv_obj_t *hires_opt_btns[ZVP_HIRES_MODE_COUNT];
+    lv_obj_t *hires_opt_badges[ZVP_HIRES_MODE_COUNT];
+    lv_obj_t *hires_opt_badge_lbls[ZVP_HIRES_MODE_COUNT];
+    lv_obj_t *lbl_hires_status;
+
+    /* 片门 3:2 Open Gate 页控件 */
+    lv_obj_t *opengate_opt_btns[ZVP_OPENGATE_MODE_COUNT];
+    lv_obj_t *opengate_opt_badges[ZVP_OPENGATE_MODE_COUNT];
+    lv_obj_t *opengate_opt_badge_lbls[ZVP_OPENGATE_MODE_COUNT];
+    lv_obj_t *lbl_opengate_status;
+
     /* 设置与安全页控件 */
     lv_obj_t *btn_c1_mode;
     lv_obj_t *badge_c1_mode;
@@ -150,15 +240,132 @@ typedef struct zvp_ui {
     lv_obj_t *badge_auto_flip;
     lv_obj_t *lbl_auto_flip_badge;
     lv_obj_t *lbl_flip_state;
+    lv_obj_t *btn_native_touch;
+    lv_obj_t *badge_native_touch;
+    lv_obj_t *lbl_native_touch_badge;
+    lv_obj_t *lbl_native_touch_state;
+    lv_obj_t *btn_palette_card;
+    lv_obj_t *badge_palette;
+    lv_obj_t *lbl_palette_badge;
+    lv_obj_t *lbl_palette_state;
+    lv_obj_t *btn_zoom_w_card;
+    lv_obj_t *badge_zoom_w;
+    lv_obj_t *lbl_zoom_w_badge;
+    lv_obj_t *btn_zoom_t_card;
+    lv_obj_t *badge_zoom_t;
+    lv_obj_t *lbl_zoom_t_badge;
+    lv_obj_t *zoom_drop_backdrop;
+    lv_obj_t *zoom_drop_win;
+    lv_obj_t *lbl_zoom_drop_title;
+    lv_obj_t *zoom_drop_list;
+    lv_obj_t *zoom_drop_btns[ZVP_ZOOM_FUNC_COUNT];
+    bool      zoom_drop_open;
+    uint8_t   zoom_drop_target; /* 0 = W 端, 1 = T 端 */
     lv_obj_t *btn_recovery;
     lv_obj_t *lbl_recovery;
     lv_obj_t *lbl_gate_info;
+
+    /* 拍摄界面左下角极简双模式调色盘悬浮窗与双击快捷滤镜弹窗 */
+    lv_obj_t *pal_win;
+    lv_obj_t *btn_pal_mode;
+    lv_obj_t *lbl_pal_mode;
+    lv_obj_t *btn_pal_filter;
+    lv_obj_t *lbl_pal_filter;
+    lv_obj_t *btn_pal_reset;
+    lv_obj_t *pal_box;
+    lv_obj_t *pal_quads[4];
+    lv_obj_t *pal_axis_lbls[4];
+    lv_obj_t *pal_line_h;
+    lv_obj_t *pal_line_v;
+    lv_obj_t *pal_dot;
+    lv_obj_t *pal_picker_win;
+    lv_obj_t *pal_picker_btns[ZVP_LUT_NUM_SLOTS];
+    bool      pal_picker_open;
+    bool      pal_vis_valid;
+    uint8_t   pal_vis_mode;
+    uint32_t  pal_vis_sel;
+    bool      pal_vis_picker_open;
+    int16_t   pal_vis_dot_x;
+    int16_t   pal_vis_dot_y;
+    uint64_t  pal_pad_tap_ms;
+    int16_t   pal_pad_tap_x;
+    int16_t   pal_pad_tap_y;
+    bool      pal_pad_moved;
+    uint64_t  pal_drag_start_ms;
+    uint32_t  pal_drag_tp_cnt;
+    uint32_t  pal_drag_anim_cnt;
+    uint32_t  pal_drag_sync_cnt;
+    uint32_t  pal_drag_max_lut_ms;
+    uint32_t  pal_drag_max_lvgl_ms;
+    uint32_t  pal_drag_max_blit_ms;
+    uint32_t  pal_drag_max_spr_ms;
+    uint32_t  pal_drag_max_blit_px;
+
+    /* 自定义 LUT 独立顶部横栏(关闭/品牌/SD卡导入) + 窄竖向列表 + 右下独立微调浮块 */
+    lv_obj_t *lut_top_layer;
+    lv_obj_t *btn_lut_off;
+    lv_obj_t *btn_lut_sd;
+    lv_obj_t *lut_cat_btns[ZVP_LUT_CAT_COUNT];
+    uint8_t   lut_cat;
+    uint8_t   lut_visible_count;
+    uint8_t   lut_row_slots[ZVP_LUT_NUM_SLOTS];
+    lv_obj_t *lut_list;
+    lv_obj_t *lut_row_btns[ZVP_LUT_NUM_SLOTS];
+    lv_obj_t *lut_row_badges[ZVP_LUT_NUM_SLOTS];
+
+    bool              lut_sd_mode;
+    uint8_t           lut_sd_count;
+    bool              lut_sd_has_card_files;
+    zvp_lut_sd_item_t lut_sd_items[ZVP_LUT_SD_MAX_ITEMS];
+
+    bool            lut_fine_visible;
+    zvp_lut_param_t lut_fine_param;
+    lv_obj_t       *lut_fine_layer;
+    lv_obj_t       *btn_lut_fine_reset;
+    lv_obj_t       *lut_param_btns[ZVP_LUT_PARAM_COUNT];
+    lv_obj_t       *lut_param_vals[ZVP_LUT_PARAM_COUNT];
+    lv_obj_t       *lut_vslider_layer;
+    lv_obj_t       *lut_vs_lbl_name;
+    lv_obj_t       *lut_vs_lbl_val;
+    lv_obj_t       *lut_vs_btn_inc;
+    lv_obj_t       *lut_vs_btn_dec;
+    lv_obj_t       *lut_vs_track_area;
+    lv_obj_t       *lut_vs_track;
+    lv_obj_t       *lut_vs_zero_tick;
+    lv_obj_t       *lut_vs_fill;
+    lv_obj_t       *lut_vs_thumb;
+
+    /* 屏幕校色全透明预览页控件（左窄操控栏 + 顶部信息步进胶囊 + 底部 1x9 微调磁贴条） */
+    zvp_cal_param_t cal_sel_param;
+    lv_obj_t       *btn_cal_enable;
+    lv_obj_t       *badge_cal_enable;
+    lv_obj_t       *lbl_cal_badge;
+    lv_obj_t       *btn_cal_bright;
+    lv_obj_t       *lbl_cal_bright;
+    lv_obj_t       *btn_cal_compare;
+    lv_obj_t       *lbl_cal_compare;
+    lv_obj_t       *btn_cal_preset;
+    lv_obj_t       *lbl_cal_preset;
+    lv_obj_t       *btn_cal_reset;
+    lv_obj_t       *lbl_cal_status;
+
+    lv_obj_t       *cal_top_layer;
+    lv_obj_t       *lbl_cal_top_param;
+    lv_obj_t       *btn_cal_minus;
+    lv_obj_t       *btn_cal_plus;
+
+    lv_obj_t       *cal_fine_layer;
+    lv_obj_t       *cal_param_btns[ZVP_CAL_PARAM_COUNT];
+    lv_obj_t       *cal_param_vals[ZVP_CAL_PARAM_COUNT];
+    lv_obj_t       *btn_cal_fine_reset;
 } zvp_ui_t;
 
 void zvp_ui_build(zvp_ui_t *ui);
 void zvp_ui_refresh(zvp_ui_t *ui);
 void zvp_ui_switch_page(zvp_ui_t *ui, zvp_ui_page_t page);
 void zvp_ui_set_visible(zvp_ui_t *ui, bool visible);
+void zvp_ui_set_lut_fine_mode(zvp_ui_t *ui, bool enable);
+void zvp_ui_toggle_palette(zvp_ui_t *ui, const char *src);
 void zvp_ui_sync_overlay(zvp_ui_t *ui);
 bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask);
 
@@ -185,9 +392,12 @@ typedef struct zvp_keylog_sample {
 
 typedef struct zvp_runtime {
     bool boot_evaluated;
+    bool boot_tripped;
+    bool guard_cleared;
     bool plugin_active;
     bool shutting_down;
     uint64_t boot_start_ms;
+    uint64_t active_since_ms;
     uint64_t last_anim_ms;
     long ui_tid;
     zvp_gate_status_t gate_status;
@@ -204,6 +414,14 @@ typedef struct zvp_runtime {
     volatile uint32_t kl_tail;
     volatile bool touch_dirty;
     volatile bool flip_dirty;
+    volatile bool aspect_hw_dirty;
+    volatile int16_t pending_vdf_x;
+    volatile int16_t pending_vdf_y;
+    volatile int16_t pending_vdf_w;
+    volatile int16_t pending_vdf_h;
+    volatile bool pending_vdf_valid;
+    volatile bool pending_panel_valid;
+    volatile uint8_t pending_panel_raw[2];
     int16_t diag_last_tp_x;
     int16_t diag_last_tp_y;
     uint32_t diag_last_key_w0;
@@ -211,21 +429,53 @@ typedef struct zvp_runtime {
     zvp_wifi5g_ctx_t wifi;
     zvp_recovery_ctx_t rec;
     zvp_sound_mgr_t sound;
+    zvp_aspect_ctx_t aspect;
+    zvp_craw_ctx_t craw;
+    zvp_hires_ctx_t hires;
+    zvp_opengate_ctx_t opengate;
+    zvp_lut_ctx_t lut;
+    zvp_color_cal_ctx_t color_cal;
+    zvp_palette_ctx_t palette;
+    uint32_t pal_last_base_sel;
+    uint64_t pal_prefs_dirty_ms;
+    uint32_t lut_last_nonzero_sel;
+    uint64_t lut_cfg_dirty_ms;
     bool shutter_sound_enabled;
     bool mini_widget_enabled;
+    bool native_menu_touch_enabled;
     uint64_t last_shutter_trig_ms;
+    zvp_shutter_burst_tracker_t shutter_burst;
+    volatile bool     power_off_seen;
+    volatile uint32_t power_resume_seq;
+    volatile uint64_t power_resume_ms;
+    uint32_t handled_power_resume_seq;
+    uint32_t handled_audio_resume_seq;
+    bool     sound_resume_armed;
+    bool     sound_resume_urgent;
+    uint32_t sound_resume_reason_mask;
+    uint64_t sound_resume_due_ms;
+    uint64_t last_sound_resume_exec_ms;
+    uint64_t last_resume_check_ms;
+    bool     has_wall_mono_diff;
+    bool     wall_mono_is_boottime;
+    int64_t  last_wall_mono_diff_ms;
     zvp_input_state_t input;
+    bool     zoom_bk_captured;
+    uint8_t  zoom_bk_orig[4]; /* [0]=AEL_S, [1]=AEL_M, [2]=C4_S, [3]=C4_M */
     zvp_native_bridge_t bridge;
     zvp_lvgl_port_t lvgl;
     zvp_ui_t ui;
 } zvp_runtime_t;
 
 zvp_runtime_t *zvp_runtime_get(void);
+bool zvp_runtime_is_bypassed(void);
 void zvp_runtime_save_prefs(void);
 void zvp_runtime_reset_prefs(void);
+int  zvp_runtime_sync_zoom_backup(void);
 void zvp_runtime_ui_frame_tick(void);
 void zvp_runtime_on_animate(void);
 void zvp_runtime_handle_action_mask(uint32_t act_mask);
+int  zvp_runtime_sync_palette(uint64_t now_ms, bool force);
 
 #ifdef __cplusplus
 }

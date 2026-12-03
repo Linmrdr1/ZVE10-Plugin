@@ -1,0 +1,290 @@
+#include "zvp_opengate.h"
+#include "zvp_i18n.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/*
+ * ZV-E10 2.03 av-cam.bin (ORIL v4, PA0=0x035C6000, DATA VA=0x64560700)
+ * 21 个已通过逐字节比对 + Unicorn Thumb-2 仿真验证的 Open Gate 3:2 位点：
+ *   - [0..3]   Group A (ExlHelper): 4 处 ldr rX, [rY, #0x70] -> movs rX, #0 (output_aspect=0, 3:2)
+ *   - [4..16]  Group B (SEL24/25/30): 13 处 4K/HD 返回指令 -> mov/movne/moveq r0, #0x44 (Mode 10)
+ *   - [17..20] Group C (Timing Row 10): Mode 10 NTSC/PAL V1/V2 -> 2425 (0x0979, ~23.98p)
+ */
+static const zvp_opengate_site_t k_opengate_sites[ZVP_OPENGATE_SITE_COUNT] = {
+    /* 0: EXL_MAIN (0x6377BC66): ldr r5, [r0, #0x70] (05 6F) -> movs r5, #0 (00 25) */
+    { 0x0377BC66u, 2u, ZVP_OPENGATE_GRP_EXL, { 0x05u, 0x6Fu }, { 0x00u, 0x25u } },
+    /* 1: EXL_SUB  (0x63D1CEE8): ldr r1, [r3, #0x70] (19 6F) -> movs r1, #0 (00 21) */
+    { 0x03D1CEE8u, 2u, ZVP_OPENGATE_GRP_EXL, { 0x19u, 0x6Fu }, { 0x00u, 0x21u } },
+    /* 2: EXL_CHK1 (0x63D1CD94): ldr r1, [r3, #0x70] (19 6F) -> movs r1, #0 (00 21) */
+    { 0x03D1CD94u, 2u, ZVP_OPENGATE_GRP_EXL, { 0x19u, 0x6Fu }, { 0x00u, 0x21u } },
+    /* 3: EXL_CHK2 (0x63D1DA14): ldr r1, [r3, #0x70] (19 6F) -> movs r1, #0 (00 21) */
+    { 0x03D1DA14u, 2u, ZVP_OPENGATE_GRP_EXL, { 0x19u, 0x6Fu }, { 0x00u, 0x21u } },
+
+    /* 4..8: SEL24 (0x639283A8) — HD 0x07 & 4K 0x1F -> 0x44 (Mode 10) */
+    { 0x03928448u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x07u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x0392846Au, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x1Fu, 0x20u }, { 0x44u, 0x20u } },
+    { 0x0392847Cu, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x1Fu, 0x20u }, { 0x44u, 0x20u } },
+    { 0x0392848Cu, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x1Fu, 0x20u }, { 0x44u, 0x20u } },
+    { 0x039284B0u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x07u, 0x20u }, { 0x44u, 0x20u } },
+
+    /* 9..13: SEL25 (0x639284CC) — HD 0x05 & 4K PAL 0x89 / NTSC 0x13 -> 0x44 (Mode 10) */
+    { 0x03928598u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x05u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x0392861Cu, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x89u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x03928622u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x13u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x03928634u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x13u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x03928670u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x05u, 0x20u }, { 0x44u, 0x20u } },
+
+    /* 14..16: SEL30 (0x639286B0) — HD 0x05 & 4K 0x13 -> 0x44 (Mode 10) */
+    { 0x03928738u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x05u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x0392877Eu, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x13u, 0x20u }, { 0x44u, 0x20u } },
+    { 0x039287A2u, 2u, ZVP_OPENGATE_GRP_MODE10, { 0x05u, 0x20u }, { 0x44u, 0x20u } },
+
+    /* 17..20: Mode 10 (idx=10) NTSC/PAL 行场时序 V1/V2 -> 2425 (24p 精确帧率匹配) */
+    /* NTSC row[10] @ 0x03E78970: H=619, stock V=1940 (0x0794) -> 2425 (0x0979) */
+    { 0x03E78974u, 4u, ZVP_OPENGATE_GRP_TIMING24P,
+      { 0x94u, 0x07u, 0x00u, 0x00u }, { 0x79u, 0x09u, 0x00u, 0x00u } },
+    { 0x03E78980u, 4u, ZVP_OPENGATE_GRP_TIMING24P,
+      { 0x94u, 0x07u, 0x00u, 0x00u }, { 0x79u, 0x09u, 0x00u, 0x00u } },
+    /* PAL row[10] @ 0x03E78B98: H=619, stock V=2325 (0x0915) -> 2425 (0x0979) */
+    { 0x03E78B9Cu, 4u, ZVP_OPENGATE_GRP_TIMING24P,
+      { 0x15u, 0x09u, 0x00u, 0x00u }, { 0x79u, 0x09u, 0x00u, 0x00u } },
+    { 0x03E78BA8u, 4u, ZVP_OPENGATE_GRP_TIMING24P,
+      { 0x15u, 0x09u, 0x00u, 0x00u }, { 0x79u, 0x09u, 0x00u, 0x00u } },
+};
+
+static uint32_t read_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool opengate_group_active(zvp_opengate_group_t grp, zvp_opengate_mode_t mode)
+{
+    switch (mode) {
+    case ZVP_OPENGATE_MODE_51K_32:
+        return grp == ZVP_OPENGATE_GRP_EXL;
+    case ZVP_OPENGATE_MODE_2K_FULL_24P:
+        return true; /* ExlHelper + Mode10 + Timing24p */
+    case ZVP_OPENGATE_MODE_2K_FULL_30P:
+        return grp == ZVP_OPENGATE_GRP_EXL || grp == ZVP_OPENGATE_GRP_MODE10;
+    case ZVP_OPENGATE_MODE_OFF:
+    default:
+        return false;
+    }
+}
+
+static const uint8_t *opengate_want_bytes(const zvp_opengate_site_t *s,
+                                          zvp_opengate_mode_t mode)
+{
+    return opengate_group_active((zvp_opengate_group_t)s->group, mode) ? s->patched : s->stock;
+}
+
+static bool verify_oril_header(const zvp_opengate_ctx_t *ctx)
+{
+    uint8_t hdr[0xC0];
+    if (ctx->ops.phys_read(ZVP_OPENGATE_AVCAM_PA_BASE, hdr, sizeof(hdr)) != 0) {
+        return false;
+    }
+    const uint32_t m0 = read_le32(hdr + 0x00u);
+    const uint32_t m1 = read_le32(hdr + 0x04u);
+    const uint32_t ver = read_le32(hdr + 0x08u);
+    const uint32_t dva = read_le32(hdr + 0xB8u);
+    const uint32_t dsz = read_le32(hdr + 0xBCu);
+    return (m0 == ZVP_OPENGATE_ORIL_MAGIC_0 &&
+            m1 == ZVP_OPENGATE_ORIL_MAGIC_1 &&
+            ver == ZVP_OPENGATE_ORIL_VERSION &&
+            dva == ZVP_OPENGATE_ORIL_DATA_VA &&
+            dsz == ZVP_OPENGATE_ORIL_DATA_SZ);
+}
+
+static int preflight_sites(const zvp_opengate_ctx_t *ctx, int32_t *out_bad_idx)
+{
+    uint8_t buf[ZVP_OPENGATE_MAX_SITE_BYTES];
+    for (uint32_t i = 0u; i < ZVP_OPENGATE_SITE_COUNT; i++) {
+        const zvp_opengate_site_t *s = &k_opengate_sites[i];
+        if (s->len == 0u || s->len > ZVP_OPENGATE_MAX_SITE_BYTES) {
+            if (out_bad_idx) {
+                *out_bad_idx = (int32_t)i;
+            }
+            return -1;
+        }
+        if (ctx->ops.phys_read(s->pa, buf, s->len) != 0) {
+            if (out_bad_idx) {
+                *out_bad_idx = (int32_t)i;
+            }
+            return -1;
+        }
+        if (memcmp(buf, s->stock, s->len) != 0 &&
+            memcmp(buf, s->patched, s->len) != 0) {
+            if (out_bad_idx) {
+                *out_bad_idx = (int32_t)i;
+            }
+            return -1;
+        }
+    }
+    if (out_bad_idx) {
+        *out_bad_idx = -1;
+    }
+    return 0;
+}
+
+static int write_and_verify_site(const zvp_opengate_ctx_t *ctx,
+                                 const zvp_opengate_site_t *s,
+                                 const uint8_t *want,
+                                 bool *out_changed)
+{
+    uint8_t cur[ZVP_OPENGATE_MAX_SITE_BYTES];
+    if (out_changed) {
+        *out_changed = false;
+    }
+    if (ctx->ops.phys_read(s->pa, cur, s->len) != 0) {
+        return -1;
+    }
+    if (memcmp(cur, want, s->len) == 0) {
+        return 0;
+    }
+    if (ctx->ops.phys_write(s->pa, want, s->len) != 0) {
+        return -1;
+    }
+    if (ctx->ops.phys_read(s->pa, cur, s->len) != 0) {
+        return -1;
+    }
+    if (memcmp(cur, want, s->len) != 0) {
+        return -1;
+    }
+    if (out_changed) {
+        *out_changed = true;
+    }
+    return 0;
+}
+
+const zvp_opengate_site_t *zvp_opengate_get_sites(uint32_t *out_count)
+{
+    if (out_count) {
+        *out_count = ZVP_OPENGATE_SITE_COUNT;
+    }
+    return k_opengate_sites;
+}
+
+void zvp_opengate_init(zvp_opengate_ctx_t *ctx, const zvp_opengate_platform_ops_t *ops)
+{
+    if (!ctx) {
+        return;
+    }
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->initialized = true;
+    ctx->mode = ZVP_OPENGATE_MODE_OFF;
+    ctx->last_err = ZVP_OPENGATE_ERR_NONE;
+    ctx->last_err_site = -1;
+    if (ops) {
+        ctx->ops = *ops;
+    }
+    snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
+             ZVP_TR("片门 3:2 已就绪 (默认关闭)", "Open Gate 3:2 Ready (OFF)"));
+}
+
+int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
+{
+    if (!ctx || !ctx->initialized || (uint32_t)mode >= ZVP_OPENGATE_MODE_COUNT) {
+        return -1;
+    }
+    if (!ctx->ops.phys_read || !ctx->ops.phys_write) {
+        ctx->last_err = ZVP_OPENGATE_ERR_NO_OPS;
+        ctx->last_err_site = -1;
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
+                 ZVP_TR("未就绪: 缺少物理内存接口", "Not ready: missing phys ops"));
+        return -1;
+    }
+    if (!verify_oril_header(ctx)) {
+        ctx->last_err = ZVP_OPENGATE_ERR_ORIL_HDR;
+        ctx->last_err_site = -1;
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
+                 ZVP_TR("固件不匹配: av-cam ORIL 头异常", "FW mismatch: ORIL hdr error"));
+        return -1;
+    }
+
+    int32_t bad_idx = -1;
+    if (preflight_sites(ctx, &bad_idx) != 0) {
+        ctx->last_err = ZVP_OPENGATE_ERR_PREFLIGHT;
+        ctx->last_err_site = bad_idx;
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("预检失败 @ site#%d (0x%08X)", "Preflight fail @ #%d (0x%08X)"),
+                 (int)bad_idx,
+                 (bad_idx >= 0 && (uint32_t)bad_idx < ZVP_OPENGATE_SITE_COUNT)
+                     ? k_opengate_sites[bad_idx].pa
+                     : 0u);
+        return -1;
+    }
+
+    /* 先记录写入前的真实字节快照，保证失败时可精确回滚至前一有效状态 */
+    uint8_t prev_snap[ZVP_OPENGATE_SITE_COUNT][ZVP_OPENGATE_MAX_SITE_BYTES];
+    for (uint32_t i = 0u; i < ZVP_OPENGATE_SITE_COUNT; i++) {
+        const zvp_opengate_site_t *s = &k_opengate_sites[i];
+        if (ctx->ops.phys_read(s->pa, prev_snap[i], s->len) != 0) {
+            ctx->last_err = ZVP_OPENGATE_ERR_PREFLIGHT;
+            ctx->last_err_site = (int32_t)i;
+            snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                     ZVP_TR("快照读取失败 @ site#%u", "Snapshot fail @ #%u"), (unsigned)i);
+            return -1;
+        }
+    }
+
+    uint32_t written = 0u;
+    for (uint32_t i = 0u; i < ZVP_OPENGATE_SITE_COUNT; i++) {
+        const zvp_opengate_site_t *s = &k_opengate_sites[i];
+        const uint8_t *want = opengate_want_bytes(s, mode);
+        bool changed = false;
+        if (write_and_verify_site(ctx, s, want, &changed) != 0) {
+            bool rollback_ok = true;
+            for (int32_t r = (int32_t)i; r >= 0; r--) {
+                const zvp_opengate_site_t *rs = &k_opengate_sites[r];
+                if (write_and_verify_site(ctx, rs, prev_snap[r], NULL) != 0) {
+                    rollback_ok = false;
+                }
+            }
+            ctx->last_err = rollback_ok ? ZVP_OPENGATE_ERR_WRITE_ROLLED : ZVP_OPENGATE_ERR_ROLLBACK_FAIL;
+            ctx->last_err_site = (int32_t)i;
+            snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                     rollback_ok ? ZVP_TR("写入失败并已回滚 @ site#%u", "Write fail, rolled back #%u")
+                                 : ZVP_TR("写入及回滚失败 @ site#%u", "Write & rollback fail #%u"),
+                     (unsigned)i);
+            return -1;
+        }
+        if (changed) {
+            written++;
+        }
+    }
+
+    ctx->mode = mode;
+    ctx->last_err = ZVP_OPENGATE_ERR_NONE;
+    ctx->last_err_site = -1;
+    ctx->last_written = written;
+    ctx->apply_count++;
+
+    if (mode == ZVP_OPENGATE_MODE_51K_32) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("5.1K/4.1K 真 3:2 已启用 (改写 %u 位点)", "5.1K/4.1K 3:2 ON (%u sites)"),
+                 (unsigned)written);
+    } else if (mode == ZVP_OPENGATE_MODE_2K_FULL_24P) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("全幅 2K 24p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 24p ON (%u sites)"),
+                 (unsigned)written);
+    } else if (mode == ZVP_OPENGATE_MODE_2K_FULL_30P) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("全幅 2K 25/30p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 25/30p ON (%u sites)"),
+                 (unsigned)written);
+    } else {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("已还原原厂 16:9 (恢复 %u 位点)", "Restored Stock 16:9 (%u sites)"),
+                 (unsigned)written);
+    }
+    return 0;
+}
+
+int zvp_opengate_shutdown(zvp_opengate_ctx_t *ctx)
+{
+    if (!ctx || !ctx->initialized || ctx->mode == ZVP_OPENGATE_MODE_OFF) {
+        return 0;
+    }
+    return zvp_opengate_set_mode(ctx, ZVP_OPENGATE_MODE_OFF);
+}

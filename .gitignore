@@ -1,6 +1,9 @@
 # Build artifacts
 build-host/
+build-host-en/
+build-host-wsl/
 build-arm/
+build-arm-en/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -17,6 +20,7 @@ __pycache__/
 *.log
 *.tmp
 *.bak
+backups/
 .DS_Store
 Thumbs.db
 .vscode/

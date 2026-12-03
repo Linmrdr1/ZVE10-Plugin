@@ -16,7 +16,8 @@ extern "C" {
 typedef enum {
     ZVP_GATE_ALLOW = 0,
     ZVP_GATE_DISABLED_NO_CARD = 1,
-    ZVP_GATE_DISABLED_KILL_FILE = 2
+    ZVP_GATE_DISABLED_KILL_FILE = 2,
+    ZVP_GATE_DISABLED_UNINSTALL = 3
 } zvp_gate_status_t;
 
 typedef struct zvp_gate_ops {
@@ -31,10 +32,8 @@ zvp_gate_status_t zvp_gate_evaluate_boot(const zvp_gate_ops_t *ops,
 const char *zvp_gate_status_str(zvp_gate_status_t st);
 
 /* ============================================================================
- * 2. 5GHz Wi-Fi 频段解锁与全信道管理 (zvp_wifi5g.c)
+ * 2. 5GHz Wi-Fi 解锁管理（固定中国地区 XR76/143） (zvp_wifi5g.c)
  * ========================================================================== */
-
-#define ZVP_WIFI5G_CHANNEL_COUNT 10 /* Auto + 9 个白名单信道 */
 
 typedef enum {
     ZVP_PATCH_IDLE = 0,
@@ -54,7 +53,6 @@ typedef struct zvp_wifi5g_platform_ops {
 typedef struct zvp_wifi5g_ctx {
     zvp_wifi5g_state_t state;
     bool enabled;
-    uint8_t selected_channel; /* 0xFF = Auto, 或 36/40/44/48/149/153/157/161/165 */
     bool net_patched;
     bool caution_patched;
     bool backup_initialized;
@@ -70,10 +68,7 @@ typedef struct zvp_wifi5g_ctx {
 } zvp_wifi5g_ctx_t;
 
 void zvp_wifi5g_init(zvp_wifi5g_ctx_t *ctx, const zvp_wifi5g_platform_ops_t *ops);
-const uint8_t *zvp_wifi5g_get_channels(size_t *out_count);
-bool zvp_wifi5g_is_valid_channel(uint8_t ch);
-int zvp_wifi5g_set_enabled(zvp_wifi5g_ctx_t *ctx, bool enable);
-int zvp_wifi5g_select_channel(zvp_wifi5g_ctx_t *ctx, uint8_t ch);
+int  zvp_wifi5g_set_enabled(zvp_wifi5g_ctx_t *ctx, bool enable);
 void zvp_wifi5g_poll(zvp_wifi5g_ctx_t *ctx);
 
 /* ============================================================================
@@ -109,6 +104,45 @@ zvp_recovery_phase_t zvp_recovery_trigger(zvp_recovery_ctx_t *rec,
                                           zvp_wifi5g_ctx_t *wifi,
                                           uint64_t now_ms);
 
+/* 按备份的原厂参数还原 Sony Backup (GO/STA NVRAM、频段菜单、AP 频段) */
+int zvp_recovery_restore_backup_vals(const zvp_wifi5g_platform_ops_t *ops,
+                                     bool backup_initialized,
+                                     uint8_t orig_nvram_go,
+                                     uint8_t orig_nvram_sta,
+                                     uint8_t orig_band_menu,
+                                     const uint8_t orig_ap_ch_band[2]);
+
+/* 按备份的原厂参数还原变焦拨杆占用的 AEL/C4 Sony Backup 槽位 */
+int zvp_recovery_restore_zoom_backup_vals(const zvp_wifi5g_platform_ops_t *ops,
+                                          bool zoom_bk_captured,
+                                          const uint8_t zoom_bk_orig[4]);
+
+/* 开机 Boot-Loop 防重启看门狗：连续崩溃 >= max_fails 次后自动还原 mode3 并清 preload */
+typedef struct zvp_boot_guard_ops {
+    int (*read_file)(const char *path, void *buf, size_t cap, size_t *out_len);
+    int (*write_file)(const char *path, const void *buf, size_t len);
+    int (*unlink_file)(const char *path);
+} zvp_boot_guard_ops_t;
+
+typedef struct zvp_boot_guard_state {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t fail_count;
+    uint32_t trip_count;
+} zvp_boot_guard_state_t;
+
+bool zvp_boot_guard_disable_preload(const zvp_boot_guard_ops_t *ops,
+                                    const char *dmode_path,
+                                    const char *preload_path);
+bool zvp_boot_guard_enter(const zvp_boot_guard_ops_t *ops,
+                          const char *guard_path,
+                          const char *dmode_path,
+                          const char *preload_path,
+                          uint32_t max_fails,
+                          zvp_boot_guard_state_t *out_state);
+void zvp_boot_guard_mark_healthy(const zvp_boot_guard_ops_t *ops,
+                                 const char *guard_path);
+
 /* ============================================================================
  * 4. C1 按键策略、触控隔离与 180° 翻转屏自适应 (zvp_input_hook.c)
  * ========================================================================== */
@@ -134,8 +168,42 @@ typedef enum {
     ZVP_ACT_TOUCH_UP    = 1 << 9,
     ZVP_ACT_CONSUME_SYS = 1 << 10, /* 置位表示吞掉该系统事件，不转发给 RTLD_NEXT */
     ZVP_ACT_DIAL_NEXT   = 1 << 11, /* 滚轮顺时针（向下/向右切换） */
-    ZVP_ACT_DIAL_PREV   = 1 << 12  /* 滚轮逆时针（向上/向左切换） */
+    ZVP_ACT_DIAL_PREV   = 1 << 12, /* 滚轮逆时针（向上/向左切换） */
+    ZVP_ACT_DEFER_C1       = 1 << 13, /* 长按模式未达阈值前暂扣 C1 按下事件 */
+    ZVP_ACT_REPLAY_C1      = 1 << 14, /* 长按模式短按松手时立即回放暂扣的按下事件 */
+    ZVP_ACT_TOGGLE_PALETTE = 1 << 15, /* 长按 FN >=500ms 开关调色盘悬浮窗 */
+    ZVP_ACT_DEFER_FN       = 1 << 16, /* 长按阈值判别期间暂扣 FN 按下事件 */
+    ZVP_ACT_REPLAY_FN      = 1 << 17, /* FN 短按松手时立即回放暂扣的按下事件 */
+    ZVP_ACT_ZOOM_W_REMAP   = 1 << 18, /* 变焦拨杆 W 端映射转发原厂目标功能事件 */
+    ZVP_ACT_ZOOM_T_REMAP   = 1 << 19  /* 变焦拨杆 T 端映射转发原厂目标功能事件 */
 } zvp_input_action_t;
+
+/* 变焦拨杆 (W / T) 可配置功能映射列表（已移除 ISO / 驱动模式 / 曝光补偿 / DISP） */
+typedef enum zvp_zoom_func {
+    ZVP_ZOOM_FUNC_STOCK      = 0,  /* 原厂默认(变焦) */
+    ZVP_ZOOM_FUNC_EXP_FOCUS  = 1,  /* 放大对焦 */
+    ZVP_ZOOM_FUNC_WB         = 2,  /* 白平衡 */
+    ZVP_ZOOM_FUNC_AEL        = 3,  /* AE锁定 */
+    ZVP_ZOOM_FUNC_AF_MF      = 4,  /* AF·MF切换 */
+    ZVP_ZOOM_FUNC_PEAKING    = 5,  /* 峰值 */
+    ZVP_ZOOM_FUNC_ZEBRA      = 6,  /* 斑马纹 */
+    ZVP_ZOOM_FUNC_EXP_MODE   = 7,  /* 曝光模式P·A·S·M */
+    ZVP_ZOOM_FUNC_VIRTUAL_C2 = 8,  /* 虚拟C2 */
+    ZVP_ZOOM_FUNC_VIRTUAL_C3 = 9,  /* 虚拟C3 */
+    ZVP_ZOOM_FUNC_DISABLE    = 10, /* 变焦拨杆禁用 */
+    ZVP_ZOOM_FUNC_COUNT      = 11
+} zvp_zoom_func_t;
+
+typedef struct zvp_zoom_slot_plan {
+    uint32_t w_keycode;
+    uint32_t t_keycode;
+    bool     use_ael_slot;  /* 0x15010120 (bk 0x01070671 / 0x01071998) */
+    uint8_t  ael_still_fid;
+    uint8_t  ael_movie_fid;
+    bool     use_c4_slot;   /* 0x150103A0 (bk 0x01070C15 / 0x010719A7) */
+    uint8_t  c4_still_fid;
+    uint8_t  c4_movie_fid;
+} zvp_zoom_slot_plan_t;
 
 typedef struct zvp_input_state {
     zvp_c1_mode_t c1_mode;
@@ -144,10 +212,23 @@ typedef struct zvp_input_state {
     bool hw_flipped;
     uint32_t c1_keycode;
 
-    /* 长按判别状态机 */
+    /* 变焦拨杆 W/T 自定义重映射配置与状态去重 */
+    zvp_zoom_func_t zoom_w_func;
+    zvp_zoom_func_t zoom_t_func;
+    bool playback_active;
+    bool zoom_w_is_down;
+    bool zoom_t_is_down;
+
+    /* C1 长按判别状态机 */
     bool c1_is_down;
     bool c1_long_fired;
+    bool c1_suppress_aux_up;
     uint64_t c1_press_ms;
+
+    /* FN 长按判别状态机 (>=500ms 开关调色盘，短按回放原厂 Fn 菜单) */
+    bool fn_is_down;
+    bool fn_long_fired;
+    uint64_t fn_press_ms;
 
     /* 最近触控逻辑坐标 (0..639, 0..479，已根据翻转状态换算) */
     int16_t touch_x;
@@ -162,10 +243,28 @@ typedef struct zvp_input_state {
     int16_t mini_h;
     bool mini_touch_active;
     bool mini_suppress_release;
+
+    /* 额外的取景悬浮热区（[0]=左下角调色盘浮窗，[1]=快捷滤镜弹出列表） */
+#define ZVP_INPUT_MAX_EXTRA_FLOATS 2u
+    struct {
+        bool visible;
+        int16_t x;
+        int16_t y;
+        int16_t w;
+        int16_t h;
+    } extra_floats[ZVP_INPUT_MAX_EXTRA_FLOATS];
 } zvp_input_state_t;
 
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);
 void zvp_input_set_c1_mode(zvp_input_state_t *st, zvp_c1_mode_t mode);
+void zvp_input_set_zoom_map(zvp_input_state_t *st, zvp_zoom_func_t w_func, zvp_zoom_func_t t_func);
+void zvp_zoom_build_slot_plan(zvp_zoom_func_t w_func,
+                              zvp_zoom_func_t t_func,
+                              zvp_zoom_slot_plan_t *out_plan);
+zvp_zoom_func_t zvp_zoom_migrate_v5_func(uint8_t old_v5);
+bool zvp_input_is_zoom_keycode(uint32_t keycode);
+uint32_t zvp_zoom_func_target_keycode(const zvp_input_state_t *st, bool is_w);
+const char *zvp_zoom_func_label(zvp_zoom_func_t func, bool zh);
 void zvp_input_set_auto_flip(zvp_input_state_t *st, bool enable);
 void zvp_input_update_flip(zvp_input_state_t *st, bool is_flipped);
 bool zvp_input_is_ui_rotated_180(const zvp_input_state_t *st);
@@ -175,7 +274,16 @@ void zvp_input_set_mini_widget(zvp_input_state_t *st,
                                int16_t y,
                                int16_t w,
                                int16_t h);
+void zvp_input_set_extra_float(zvp_input_state_t *st,
+                               uint32_t slot,
+                               bool visible,
+                               int16_t x,
+                               int16_t y,
+                               int16_t w,
+                               int16_t h);
+bool zvp_input_has_active_overlay(const zvp_input_state_t *st);
 bool zvp_input_point_in_mini(const zvp_input_state_t *st, int16_t x, int16_t y);
+bool zvp_input_point_in_any_float(const zvp_input_state_t *st, int16_t x, int16_t y);
 
 /* 返回 ZVP_ACT_* 组合掩码；若包含 ZVP_ACT_TOGGLE_MENU 则需要切换菜单显隐 */
 uint32_t zvp_input_process_key(zvp_input_state_t *st,
@@ -191,6 +299,23 @@ uint32_t zvp_input_process_touch(zvp_input_state_t *st,
                                  int16_t raw_x,
                                  int16_t raw_y,
                                  bool is_down);
+
+/* 检查当前进程可执行文件路径是否为目标相机主进程 im.elf（防止 preload 误注入子进程） */
+static inline bool zvp_is_target_im_exe_path(const char *exe_path)
+{
+    if (!exe_path || exe_path[0] == '\0') {
+        return false;
+    }
+    const char *base = exe_path;
+    for (size_t i = 0u; exe_path[i] != '\0'; ++i) {
+        if (exe_path[i] == '/') {
+            base = &exe_path[i + 1u];
+        }
+    }
+    return base[0] == 'i' && base[1] == 'm' && base[2] == '.' &&
+           base[3] == 'e' && base[4] == 'l' && base[5] == 'f' &&
+           base[6] == '\0';
+}
 
 /* 全局上下文访问与跨模块桥梁（供 UI、LVGL port 与入口层协调） */
 void zvp_logf(const char *fmt, ...);

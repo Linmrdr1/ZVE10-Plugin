@@ -20,6 +20,17 @@ extern "C" {
 
 #define ZVP_SOUND_ACTIVE_BIN_PATH "/tmp/zvp_shutter.bin"
 #define ZVP_SOUND_SLOT_PREFIX     "/usr/share/avsystemsound/zvp_slot_"
+#define ZVP_SOUND_CACHE_SLOTS     4u
+
+typedef struct {
+    bool     occupied;
+    uint8_t  slot;
+    bool     is_builtin;
+    uint8_t  builtin_id;
+    char     path[ZVP_SOUND_PATH_LEN];
+    uint32_t f0_bytes;
+    uint32_t last_seq;
+} zvp_sound_slot_cache_t;
 
 typedef struct {
     uint16_t channels;
@@ -48,6 +59,9 @@ typedef struct {
     bool prepared;
     uint8_t active_slot;
     uint32_t slot_cursor;
+    uint32_t cache_seq;
+    uint32_t evict_count;
+    zvp_sound_slot_cache_t slot_cache[ZVP_SOUND_CACHE_SLOTS];
     uint32_t last_f0_bytes;
     int32_t last_error;
     uint32_t play_count;
@@ -66,7 +80,7 @@ int zvp_wav_to_f0(const uint8_t *wav,
                   size_t out_cap,
                   size_t *out_len);
 
-/* 生成内置合成快门音效 F0 数据 (preset_id: 0=清脆快门, 1=电子快门) */
+/* 生成内置预设快门音效 F0 数据 (preset_id: 0=苏哈, 1=传奇连拍王) */
 size_t zvp_sound_build_builtin_f0(uint8_t preset_id, uint8_t *out_f0, size_t out_cap);
 
 /* 快门音管理接口 */
@@ -83,13 +97,63 @@ bool zvp_sound_play(zvp_sound_mgr_t *mgr, uint64_t now_ms);
 bool zvp_sound_play_prepared(zvp_sound_mgr_t *mgr, uint64_t now_ms);
 /* 全量恢复系统 SoundTable 原始槽位、关闭重映射并清理临时音频缓存 */
 void zvp_sound_reset(zvp_sound_mgr_t *mgr);
+/* 休眠/暖启动/电源开关复位唤醒后，清理失效 adf 缓存并可选重新准备当前音效 */
+void zvp_sound_invalidate_for_resume(zvp_sound_mgr_t *mgr, bool reprepare, const char *reason);
 void zvp_sound_hook_reset(void);
+uint32_t zvp_sound_hook_get_resume_seq(void);
+uint32_t zvp_sound_hook_take_resume_reasons(void);
+bool zvp_sound_hook_unregist_adf(uint8_t adf_id);
 
-/* 固件运行时桥接回调（由 zvp_entry.c 注入或宿主空实现） */
+#define ZVP_OSAL_NOTIFY_CAPTURE_START 0x1000u
+#define ZVP_OSAL_NOTIFY_EXPOSURE      0x1001u
+#define ZVP_OSAL_NOTIFY_CONT_COUNT    0x1007u
+#define ZVP_OSAL_NOTIFY_FLAG_EXPOSURE 0x0000F000u
+
+#define ZVP_SHUTTER_BURST_MIN_GAP_MS       45u
+#define ZVP_SHUTTER_FIRST_EXP_SUPPRESS_MS  75u
+
+typedef struct {
+    uint16_t cmd;
+    uint32_t seq;
+    uint32_t flag;
+    uint32_t member;
+    uint32_t ordinal;
+} zvp_shutter_exp_pkt_t;
+
+typedef struct {
+    volatile int lock;
+    uint64_t last_trig_ms;
+    uint64_t last_key_trig_ms;
+    uint32_t last_seq;
+    uint32_t last_member;
+    uint32_t last_ordinal;
+    bool     has_last_pkt;
+    uint32_t key_trig_count;
+    uint32_t exp_trig_count;
+    uint32_t exp_dup_count;
+} zvp_shutter_burst_tracker_t;
+
+/* 解析 Sony OSAL 底层曝光/抓拍通知包 (28B, type==4, flag==0xF000) */
+bool zvp_shutter_parse_osal_exposure_pkt(const uint8_t *pkt,
+                                         uint32_t len,
+                                         zvp_shutter_exp_pkt_t *out);
+
+/* 连拍快门音去重与节流状态机（线程安全无锁） */
+void zvp_shutter_burst_init(zvp_shutter_burst_tracker_t *tr);
+bool zvp_shutter_should_play_on_key(zvp_shutter_burst_tracker_t *tr, uint64_t now_ms);
+bool zvp_shutter_should_play_on_exposure(zvp_shutter_burst_tracker_t *tr,
+                                         const zvp_shutter_exp_pkt_t *pkt,
+                                         uint64_t now_ms);
+
+/* 固件运行时桥接回调（由 zvp_entry.c / zvp_capture_probe.c 注入） */
 void zvp_sound_on_sys_data(void *sys_snd_data);
 void zvp_sound_on_obj_if(void *obj_if);
 bool zvp_sound_has_active_remap(void);
 const char *zvp_sound_remap_fopen_path(const char *path);
+bool zvp_runtime_on_exposure_osal_msg(uint32_t msg_id,
+                                      const uint8_t *pkt,
+                                      uint32_t pkt_len,
+                                      const char *src_tag);
 
 #ifdef __cplusplus
 }
