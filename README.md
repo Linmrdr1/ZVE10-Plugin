@@ -85,6 +85,15 @@
 - 插件菜单隐藏时，直接触摸操作机身原生 **MENU 主菜单**（点选标签与页码点、左右滑翻页、点选行与二级弹窗、上下滑/点外部取消）与 **Fn 快捷网格**（点选切换、二次点击进入、点画面上方退出）。
 - 如需恢复原生无触控菜单体验，可在 **「设置」** 页随时关闭 **「原厂菜单/Fn触控」**。
 
+### 5. 附带镜头测试图与色彩标定图（`tools/`）
+仓库在 [`tools/`](tools/) 目录中直接附带了四张开箱即用的测试与标定图像，无需自行运行脚本即可使用：
+- **镜头畸变、锐度与微反差检测图**（由 [`tools/gen_lens_test_chart.py`](tools/gen_lens_test_chart.py) 生成，含 ISO 12233 风格斜边靶、西门子星标、畸变网格与灰阶条）：
+  - [`tools/lens_chart_3840x2160_16x9.png`](tools/lens_chart_3840x2160_16x9.png)：16:9 4K 显示器无损满屏版，适合电脑屏幕全屏显示并实拍对比镜片解析力、畸变及超采模式画质。
+  - [`tools/lens_chart_4500x3000_3x2.png`](tools/lens_chart_4500x3000_3x2.png)：3:2 全画幅拍照版，适合打印或与 3:2 Open Gate 构图对比测试。
+- **96 色块色彩标定靶图**（由 [`tools/color_calibration_target.py`](tools/color_calibration_target.py) 生成，含四角双环定位标、24 ColorChecker、24 色相环、24 灰阶与 24 3D 样点）：
+  - [`tools/calibration_target_1920x1080.png`](tools/calibration_target_1920x1080.png)：1920×1080 原始标定靶图，用于外部显示实拍采样与自定义滤镜训练对照。
+  - [`tools/DSC09999.JPG`](tools/DSC09999.JPG)：由 [`tools/export_zve10_dcf_jpg.py`](tools/export_zve10_dcf_jpg.py) 导出的 Sony ZV-E10 相册可回放标准 JPEG（`6000×3376` Baseline YUV 4:2:2，含完整 EXIF 与缩略图）；复制到 SD 卡 `/DCIM/100MSDCF/` 即可直接在相机回放中查看，配合「校色」页实时对比屏幕表现。
+
 ---
 
 ## 📋 功能进度
@@ -227,7 +236,11 @@ ZVE10-Plugin/
 │   ├── camtool/             # Sony-ZVE-10-Camtool USB 调试工具 (Git Submodule)
 │   ├── lvgl/                # LVGL v9.2.2 界面库 (Git Submodule)
 │   └── pmca/                # Sony-PMCA-RE USB 认证层依赖 (Git Submodule)
-├── tools/                   # 滤镜训练/打包、字库生成、ABI 校验与部署工具
+├── tools/                   # 滤镜训练/打包、字库生成、ABI 校验、部署与标定图工具
+│   ├── calibration_target_1920x1080.png  # 96 色块色彩标定靶图 (1920x1080)
+│   ├── DSC09999.JPG                      # 相机相册可回放标准 EXIF 标定图 (6000x3376)
+│   ├── lens_chart_3840x2160_16x9.png     # 16:9 4K 镜头锐度/畸变检测图
+│   └── lens_chart_4500x3000_3x2.png      # 3:2 全画幅镜头锐度/畸变检测图
 ├── AGENTS.md                # AI Agent 入口与安全守则
 ├── CMakeLists.txt
 ├── LICENSE
