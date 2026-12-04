@@ -114,7 +114,9 @@ static volatile uint32_t     s_ring_tail = 0u;
 static volatile int          s_ring_lock = 0;
 
 static volatile uint64_t     s_hash[ZVP_PROBE_HASH_CAP];
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
 static volatile uint64_t     s_valloc_map[ZVP_VALLOC_MAP_CAP];
+#endif
 
 static volatile uint32_t     s_stat_push      = 0u;
 static volatile uint32_t     s_stat_drained   = 0u;
@@ -140,13 +142,20 @@ static inline bool probe_should_capture(void)
     return __atomic_load_n(&s_probe_enabled, __ATOMIC_RELAXED) != 0 &&
            !zvp_runtime_is_bypassed();
 }
-typedef int (*fn_osal_c_msg_t)(unsigned int msg_id, void *msg);
-typedef int (*fn_osal_valloc_t)(unsigned int msg_id, void **pp_msg, unsigned int size, unsigned int wait);
 typedef int (*fn_osal_rcv_tmo_t)(unsigned int msg_id, void **pp_msg, unsigned int timeout);
 typedef void (*fn_osal_qcb_t)(void *msg, void *arg);
 typedef int (*fn_osal_reg_qcb_t)(unsigned int msg_id, void **out_handle, fn_osal_qcb_t cb, void *arg);
 typedef int (*fn_osal_unreg_qcb_t)(unsigned int msg_id, void *handle);
 typedef int (*fn_osal_msg_size_t)(const void *msg);
+
+static fn_osal_rcv_tmo_t     s_real_osal_rcv      = NULL;
+static fn_osal_reg_qcb_t     s_real_osal_reg_cb   = NULL;
+static fn_osal_unreg_qcb_t   s_real_osal_unreg_cb = NULL;
+static fn_osal_msg_size_t    s_real_osal_msg_sz   = NULL;
+
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
+typedef int (*fn_osal_c_msg_t)(unsigned int msg_id, void *msg);
+typedef int (*fn_osal_valloc_t)(unsigned int msg_id, void **pp_msg, unsigned int size, unsigned int wait);
 typedef int (*fn_mwf_objpin_send_t)(void *self, unsigned int pin_id, void *obj_msg);
 typedef uint32_t (*fn_mwf_objmsg_u32_t)(const void *obj_msg);
 
@@ -154,13 +163,10 @@ static fn_osal_c_msg_t       s_real_osal_snd      = NULL;
 static fn_osal_c_msg_t       s_real_osal_sync     = NULL;
 static fn_osal_c_msg_t       s_real_osal_dir      = NULL;
 static fn_osal_valloc_t      s_real_osal_valloc   = NULL;
-static fn_osal_rcv_tmo_t     s_real_osal_rcv      = NULL;
-static fn_osal_reg_qcb_t     s_real_osal_reg_cb   = NULL;
-static fn_osal_unreg_qcb_t   s_real_osal_unreg_cb = NULL;
-static fn_osal_msg_size_t    s_real_osal_msg_sz   = NULL;
 static fn_mwf_objpin_send_t  s_real_mwf_pin_send  = NULL;
 static fn_mwf_objmsg_u32_t   s_mwf_msg_get_cat    = NULL;
 static fn_mwf_objmsg_u32_t   s_mwf_msg_get_mid    = NULL;
+#endif
 
 static uint64_t fnv1a_64(const void *data, size_t len)
 {
@@ -284,6 +290,7 @@ void zvp_capture_probe_get_stats(uint32_t *out_push, uint32_t *out_drained,
     if (out_lock)      *out_lock      = __atomic_load_n(&s_ring_lock, __ATOMIC_RELAXED);
 }
 
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
 static void fill_img_info_fields(zvp_probe_rec_t *rec, const uint8_t *base)
 {
     rec->attach    = base[0x00u];
@@ -823,13 +830,23 @@ static void probe_on_osal_ex(uintptr_t lr, const char *tag,
     memcpy(rec.raw, data, cpy);
     probe_push(&rec);
 }
+#endif /* ZVP_ENABLE_CAPTURE_PROBE */
 
 void zvp_capture_probe_on_osal(uintptr_t lr, const char *tag,
                                uint32_t msg_id, const uint8_t *data, uint32_t len)
 {
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
     probe_on_osal_ex(lr, tag, msg_id, data, len, len);
+#else
+    (void)lr;
+    (void)tag;
+    (void)msg_id;
+    (void)data;
+    (void)len;
+#endif
 }
 
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
 typedef int (*fn_osalsnd_ex_t)(void *self, unsigned int msg_id, const unsigned char *data, unsigned int len);
 
 int _ZN11ObjAvbbcCmn16OsalSndMsgGlobalEjPKhj(void *self, unsigned int msg_id, const unsigned char *data, unsigned int len)
@@ -1183,8 +1200,14 @@ int osal_snd_sync_direct(unsigned int msg_id, void *msg)
     return fn ? fn(msg_id, msg) : -1;
 }
 
-static uint32_t query_osal_msg_len(const uint8_t *msg)
+#endif /* ZVP_ENABLE_CAPTURE_PROBE */
+
+static uint32_t query_osal_msg_len(uint32_t msg_id, const uint8_t *msg)
 {
+    /* 仅 UIPC 消息 (bit15=1) 由 osal_valloc_msg_wait 分配且具备前置长度头 [msg-8] */
+    if ((msg_id & 0x8000u) == 0u) {
+        return 28u;
+    }
     static volatile int s_msg_sz_resolved = 0;
     fn_osal_msg_size_t fn = __atomic_load_n(&s_real_osal_msg_sz, __ATOMIC_ACQUIRE);
     if (!fn && !__atomic_load_n(&s_msg_sz_resolved, __ATOMIC_ACQUIRE)) {
@@ -1218,7 +1241,10 @@ static void inspect_rx_osal_msg(uintptr_t lr, const char *tag, uint32_t msg_id, 
         cmd != ZVP_OSAL_NOTIFY_CONT_COUNT) {
         return;
     }
-    uint32_t len = query_osal_msg_len(msg);
+    if (!probe_should_capture() && cmd != ZVP_OSAL_NOTIFY_EXPOSURE) {
+        return;
+    }
+    uint32_t len = query_osal_msg_len(msg_id, msg);
     if (len < 28u) {
         return;
     }
@@ -1373,9 +1399,10 @@ int osal_unreg_msg_queue_cb(unsigned int msg_id, void *handle)
     }
     int rc = fn ? fn(msg_id, handle) : -1;
     if (rc == 0 && handle) {
+        uint32_t qmask = (uint32_t)msg_id & 0x7FFFu;
         for (uint32_t i = 0u; i < ZVP_QCB_SLOTS_MAX; ++i) {
             if (__atomic_load_n(&s_qcb_slots[i].in_use, __ATOMIC_ACQUIRE) != 0 &&
-                __atomic_load_n(&s_qcb_slots[i].msg_id, __ATOMIC_RELAXED) == (uint32_t)msg_id &&
+                (__atomic_load_n(&s_qcb_slots[i].msg_id, __ATOMIC_RELAXED) & 0x7FFFu) == qmask &&
                 __atomic_load_n(&s_qcb_slots[i].handle, __ATOMIC_ACQUIRE) == handle) {
                 __atomic_store_n(&s_qcb_slots[i].handle, NULL, __ATOMIC_RELEASE);
                 __atomic_store_n(&s_qcb_slots[i].in_use, 0, __ATOMIC_RELEASE);
@@ -1386,6 +1413,7 @@ int osal_unreg_msg_queue_cb(unsigned int msg_id, void *handle)
     return rc;
 }
 
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
 int _ZN3MWF6ObjPin4SendEjPNS_6ObjMsgE(void *self, unsigned int pin_id, void *obj_msg)
 {
     fn_mwf_objpin_send_t fn = __atomic_load_n(&s_real_mwf_pin_send, __ATOMIC_ACQUIRE);
@@ -1425,6 +1453,7 @@ int _ZN3MWF6ObjPin4SendEjPNS_6ObjMsgE(void *self, unsigned int pin_id, void *obj
     }
     return fn ? fn(self, pin_id, obj_msg) : -1;
 }
+#endif /* ZVP_ENABLE_CAPTURE_PROBE */
 
 /* ============================================================================
  * UI 主线程地址解析与日志转储
@@ -1558,15 +1587,25 @@ void zvp_capture_probe_arm_osal(void)
 void zvp_capture_probe_drain_logs(void)
 {
     static int s_probe_syms_resolved = 0;
-    if (!__atomic_load_n(&s_probe_enabled, __ATOMIC_RELAXED)) {
-        uint32_t head = __atomic_load_n(&s_ring_head, __ATOMIC_RELAXED);
-        uint32_t tail = __atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE);
-        if (head == tail) {
-            return;
-        }
-    }
     if (!s_probe_syms_resolved) {
         s_probe_syms_resolved = 1;
+        if (!__atomic_load_n(&s_real_osal_rcv, __ATOMIC_RELAXED)) {
+            fn_osal_rcv_tmo_t f = (fn_osal_rcv_tmo_t)dlsym(RTLD_NEXT, "osal_rcv_msg_tmo");
+            if (f) __atomic_store_n(&s_real_osal_rcv, f, __ATOMIC_RELEASE);
+        }
+        if (!__atomic_load_n(&s_real_osal_reg_cb, __ATOMIC_RELAXED)) {
+            fn_osal_reg_qcb_t f = (fn_osal_reg_qcb_t)dlsym(RTLD_NEXT, "osal_reg_msg_queue_cb");
+            if (f) __atomic_store_n(&s_real_osal_reg_cb, f, __ATOMIC_RELEASE);
+        }
+        if (!__atomic_load_n(&s_real_osal_unreg_cb, __ATOMIC_RELAXED)) {
+            fn_osal_unreg_qcb_t f = (fn_osal_unreg_qcb_t)dlsym(RTLD_NEXT, "osal_unreg_msg_queue_cb");
+            if (f) __atomic_store_n(&s_real_osal_unreg_cb, f, __ATOMIC_RELEASE);
+        }
+        if (!__atomic_load_n(&s_real_osal_msg_sz, __ATOMIC_RELAXED)) {
+            fn_osal_msg_size_t f = (fn_osal_msg_size_t)dlsym(RTLD_DEFAULT, "osal_msg_size");
+            if (f) __atomic_store_n(&s_real_osal_msg_sz, f, __ATOMIC_RELEASE);
+        }
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
         if (!__atomic_load_n(&s_real_osal_valloc, __ATOMIC_RELAXED)) {
             fn_osal_valloc_t f = (fn_osal_valloc_t)dlsym(RTLD_NEXT, "osal_valloc_msg_wait");
             if (f) __atomic_store_n(&s_real_osal_valloc, f, __ATOMIC_RELEASE);
@@ -1583,21 +1622,17 @@ void zvp_capture_probe_drain_logs(void)
             fn_osal_c_msg_t f = (fn_osal_c_msg_t)dlsym(RTLD_NEXT, "osal_snd_sync_direct");
             if (f) __atomic_store_n(&s_real_osal_dir, f, __ATOMIC_RELEASE);
         }
-        if (!__atomic_load_n(&s_real_osal_rcv, __ATOMIC_RELAXED)) {
-            fn_osal_rcv_tmo_t f = (fn_osal_rcv_tmo_t)dlsym(RTLD_NEXT, "osal_rcv_msg_tmo");
-            if (f) __atomic_store_n(&s_real_osal_rcv, f, __ATOMIC_RELEASE);
-        }
-        if (!__atomic_load_n(&s_real_osal_reg_cb, __ATOMIC_RELAXED)) {
-            fn_osal_reg_qcb_t f = (fn_osal_reg_qcb_t)dlsym(RTLD_NEXT, "osal_reg_msg_queue_cb");
-            if (f) __atomic_store_n(&s_real_osal_reg_cb, f, __ATOMIC_RELEASE);
-        }
-        if (!__atomic_load_n(&s_real_osal_unreg_cb, __ATOMIC_RELAXED)) {
-            fn_osal_unreg_qcb_t f = (fn_osal_unreg_qcb_t)dlsym(RTLD_NEXT, "osal_unreg_msg_queue_cb");
-            if (f) __atomic_store_n(&s_real_osal_unreg_cb, f, __ATOMIC_RELEASE);
-        }
         if (!__atomic_load_n(&s_real_mwf_pin_send, __ATOMIC_RELAXED)) {
             fn_mwf_objpin_send_t f = (fn_mwf_objpin_send_t)dlsym(RTLD_NEXT, "_ZN3MWF6ObjPin4SendEjPNS_6ObjMsgE");
             if (f) __atomic_store_n(&s_real_mwf_pin_send, f, __ATOMIC_RELEASE);
+        }
+#endif
+    }
+    if (!__atomic_load_n(&s_probe_enabled, __ATOMIC_RELAXED)) {
+        uint32_t head = __atomic_load_n(&s_ring_head, __ATOMIC_RELAXED);
+        uint32_t tail = __atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE);
+        if (head == tail) {
+            return;
         }
     }
 

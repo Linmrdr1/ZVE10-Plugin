@@ -652,9 +652,9 @@ def cmd_enable_preload() -> int:
 
 
 def cmd_disable_preload() -> int:
-    print("恢复原厂默认启动模式 (change_mode.sh) 并清空 preload...")
+    print("恢复原厂默认启动模式 (change_mode.sh 3) 并清空 preload...")
     res = run_cam(
-        ["sh", "change_mode.sh; echo -n > /setting/mode/preload; sync; echo dmode=$(cat /setting/mode/dmode 2>/dev/null); echo preload=$(cat /setting/mode/preload 2>/dev/null)"],
+        ["sh", "change_mode.sh 3; echo -n > /setting/mode/preload; sync; echo dmode=$(cat /setting/mode/dmode 2>/dev/null); echo preload=$(cat /setting/mode/preload 2>/dev/null)"],
         timeout=40.0,
     )
     print(res.stdout.strip())
