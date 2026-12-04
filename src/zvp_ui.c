@@ -4767,6 +4767,39 @@ void zvp_ui_refresh(zvp_ui_t *ui)
             }
         }
         }
+
+        /* 切换滤镜分类/SD模式或条目数变化时，重算布局并重置滚动位置，防止长列表滚动偏移污染短列表 */
+        {
+            static lv_obj_t *s_last_lut_list = NULL;
+            static uint8_t s_last_lut_cat = 0xFFu;
+            static uint8_t s_last_lut_sd = 0xFFu;
+            static uint32_t s_last_lut_vis = 0xFFFFFFFFu;
+            uint8_t cur_sd = ui->lut_sd_mode ? 1u : 0u;
+            uint32_t cur_vis = ui->lut_sd_mode ? lut_sd_visible_rows(ui) : ui->lut_visible_count;
+            bool view_changed = (s_last_lut_list != ui->lut_list ||
+                                 s_last_lut_sd != cur_sd ||
+                                 (!ui->lut_sd_mode && s_last_lut_cat != ui->lut_cat) ||
+                                 s_last_lut_vis != cur_vis);
+            if (view_changed) {
+                s_last_lut_list = ui->lut_list;
+                s_last_lut_sd = cur_sd;
+                s_last_lut_cat = ui->lut_cat;
+                s_last_lut_vis = cur_vis;
+                lv_obj_update_layout(ui->lut_list);
+                lv_obj_scroll_to_y(ui->lut_list, 0, LV_ANIM_OFF);
+                if (ui->focused_obj &&
+                    lv_obj_get_parent(ui->focused_obj) == ui->lut_list &&
+                    !lv_obj_has_flag(ui->focused_obj, LV_OBJ_FLAG_HIDDEN)) {
+                    lv_obj_scroll_to_view(ui->focused_obj, LV_ANIM_OFF);
+                }
+            } else {
+                int32_t sb = lv_obj_get_scroll_bottom(ui->lut_list);
+                if (sb < 0) {
+                    int32_t target_y = lv_obj_get_scroll_y(ui->lut_list) + sb;
+                    lv_obj_scroll_to_y(ui->lut_list, (target_y > 0) ? target_y : 0, LV_ANIM_OFF);
+                }
+            }
+        }
     }
 
     update_lut_fine_visual(ui, rt);
