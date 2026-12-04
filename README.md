@@ -15,7 +15,7 @@
   <a href="#赞助支持"><img src="https://img.shields.io/badge/赞助-Token%20支持-ff69b4?style=flat-square&logo=githubsponsors&logoColor=white" height="20" alt="赞助支持"></a>
 </p>
 
-[English](README.en.md) · **简体中文**
+[English](README.en.md) · **简体中文** · [Tiếng Việt](README.vi.md)
 
 [功能亮点](#-功能亮点) · [AI Agent 安装](#-如果你是-ai-agent请看这里) · [使用指南](#-使用指南) · [功能进度](#-功能进度) · [安全保障](#-安全保障) · [开发者说明](#️-安装与开发者说明) · [社区交流](#-社区交流) · [赞助支持](#赞助支持) · [致谢](#-致谢开源项目)
 
@@ -167,6 +167,9 @@ uv run --with pyelftools python tools/verify_elf_abi.py prebuilt/libzve10plugin-
 # 若修改了 UI 文案，重新生成中英文子集字库
 uv run --with pillow python tools/gen_zh_font.py
 ```
+
+越南语界面需从源码构建（`-DZVP_LANG_VI=ON`，构建目录 `build-arm-vi`）。
+`--lang vi` 选择该本地构建。参见[英文构建说明](README.en.md#2-build--verify-optional)。
 
 ### 3. 通过电脑连接相机载入体验
 部署脚本支持 `--lang zh`（中文默认）与 `--lang en`（英文轻量版），会自动优先选用对应的本地 `build-arm*` 编译产物，若未编译则回退使用 `prebuilt/libzve10plugin.so` 或 `prebuilt/libzve10plugin-en.so`，并自动调用内置子模块 `third_party/camtool/cam.py`（也可通过 `--cam-py` / `ZVP_CAM_PY` 指定其他路径）。

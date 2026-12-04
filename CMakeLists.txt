@@ -7,6 +7,10 @@ set(CMAKE_CXX_STANDARD 14)
 
 option(ZVP_BUILD_HOST_TESTS "构建主机端单元测试" OFF)
 option(ZVP_LANG_EN "构建英文版 UI 插件" OFF)
+option(ZVP_LANG_VI "Build the Vietnamese UI" OFF)
+if(ZVP_LANG_EN AND ZVP_LANG_VI)
+    message(FATAL_ERROR "Select only one UI language")
+endif()
 
 # 与宿主单元测试共享的纯 C 逻辑源文件（无相机平台强耦合）
 set(ZVP_LOGIC_SOURCES
@@ -62,19 +66,18 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/dl_stub.ver
     )
 
-    if(ZVP_LANG_EN)
-        set(ZVP_FONT_SOURCES
-            src/zvp_font_en24.c
-            src/zvp_font_en20.c
-            src/zvp_font_en18.c
-        )
+    if(ZVP_LANG_VI)
+        set(ZVP_FONT_LANG vi)
+    elseif(ZVP_LANG_EN)
+        set(ZVP_FONT_LANG en)
     else()
-        set(ZVP_FONT_SOURCES
-            src/zvp_font_zh24.c
-            src/zvp_font_zh20.c
-            src/zvp_font_zh18.c
-        )
+        set(ZVP_FONT_LANG zh)
     endif()
+    set(ZVP_FONT_SOURCES
+        src/zvp_font_${ZVP_FONT_LANG}24.c
+        src/zvp_font_${ZVP_FONT_LANG}20.c
+        src/zvp_font_${ZVP_FONT_LANG}18.c
+    )
 
     add_library(zve10plugin SHARED
         ${ZVP_LOGIC_SOURCES}
@@ -88,7 +91,9 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         src/zvp_entry.c
     )
 
-    if(ZVP_LANG_EN)
+    if(ZVP_LANG_VI)
+        target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_VI=1)
+    elseif(ZVP_LANG_EN)
         target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_EN=1)
     endif()
 
@@ -146,16 +151,19 @@ if(ZVP_BUILD_HOST_TESTS)
     target_link_libraries(test_zvp_logic PRIVATE m)
     add_test(NAME zvp_logic_tests COMMAND test_zvp_logic)
 
-    add_executable(test_zvp_en_smoke
-        tests/test_zvp_en_smoke.c
-        ${ZVP_LOGIC_SOURCES}
-    )
-    target_include_directories(test_zvp_en_smoke PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    target_compile_definitions(test_zvp_en_smoke PRIVATE ZVP_HOST_TEST=1 ZVP_LANG_EN=1)
-    target_compile_options(test_zvp_en_smoke PRIVATE -Wall -Wextra -Werror)
-    target_link_libraries(test_zvp_en_smoke PRIVATE m)
-    add_test(NAME zvp_en_smoke_tests COMMAND test_zvp_en_smoke)
+    foreach(lang IN ITEMS en vi)
+        string(TOUPPER "${lang}" lang_upper)
+        add_executable(test_zvp_${lang}_smoke
+            tests/test_zvp_locale_smoke.c
+            ${ZVP_LOGIC_SOURCES}
+        )
+        target_include_directories(test_zvp_${lang}_smoke PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        target_compile_definitions(test_zvp_${lang}_smoke PRIVATE ZVP_HOST_TEST=1 ZVP_LANG_${lang_upper}=1)
+        target_compile_options(test_zvp_${lang}_smoke PRIVATE -Wall -Wextra -Werror)
+        target_link_libraries(test_zvp_${lang}_smoke PRIVATE m)
+        add_test(NAME zvp_${lang}_smoke_tests COMMAND test_zvp_${lang}_smoke)
+    endforeach()
 endif()

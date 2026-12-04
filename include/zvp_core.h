@@ -264,7 +264,13 @@ void zvp_zoom_build_slot_plan(zvp_zoom_func_t w_func,
 zvp_zoom_func_t zvp_zoom_migrate_v5_func(uint8_t old_v5);
 bool zvp_input_is_zoom_keycode(uint32_t keycode);
 uint32_t zvp_zoom_func_target_keycode(const zvp_input_state_t *st, bool is_w);
-const char *zvp_zoom_func_label(zvp_zoom_func_t func, bool zh);
+typedef enum {
+    ZVP_LABEL_EN = 0,
+    ZVP_LABEL_ZH = 1,
+    ZVP_LABEL_VI
+} zvp_label_lang_t;
+
+const char *zvp_zoom_func_label(zvp_zoom_func_t func, zvp_label_lang_t lang);
 void zvp_input_set_auto_flip(zvp_input_state_t *st, bool enable);
 void zvp_input_update_flip(zvp_input_state_t *st, bool is_flipped);
 bool zvp_input_is_ui_rotated_180(const zvp_input_state_t *st);

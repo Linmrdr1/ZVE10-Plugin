@@ -21,21 +21,21 @@ typedef struct zvp_cal_bright_label_info {
 } zvp_cal_bright_label_info_t;
 
 static const zvp_cal_bright_label_info_t s_bright_labels[ZVP_CAL_BRIGHT_COUNT] = {
-    { ZVP_TR("亮度 -2",  "Bright -2"), "-2" },
-    { ZVP_TR("亮度 -1",  "Bright -1"), "-1" },
-    { ZVP_TR("标准  0",  "Std   0"),   "0" },
-    { ZVP_TR("亮度 +1",  "Bright +1"), "+1" },
-    { ZVP_TR("亮度 +2",  "Bright +2"), "+2" },
-    { ZVP_TR("晴朗天气", "Sunny Wx"),  ZVP_TR("晴天", "Sunny") },
+    { ZVP_TR("亮度 -2",  "Bright -2", "Sáng -2"), "-2" },
+    { ZVP_TR("亮度 -1",  "Bright -1", "Sáng -1"), "-1" },
+    { ZVP_TR("标准  0",  "Std   0", "Chuẩn 0"),   "0" },
+    { ZVP_TR("亮度 +1",  "Bright +1", "Sáng +1"), "+1" },
+    { ZVP_TR("亮度 +2",  "Bright +2", "Sáng +2"), "+2" },
+    { ZVP_TR("晴朗天气", "Sunny Wx", "Ngoài nắng"),  ZVP_TR("晴天", "Sunny", "Nắng") },
 };
 
 static const zvp_cal_preset_info_t s_cal_presets[ZVP_CAL_PRESET_COUNT] = {
-    { ZVP_TR("自定义调节", "Custom Adjust"),     ZVP_TR("自定义", "Custom"),   { {   0,   0,   0,   0,   0,   0,   0,   0 } } },
-    { ZVP_TR("D65 标准中性", "D65 Standard"),    ZVP_TR("D65标准", "D65 Std"), { {   6,   2,   0,   2,   0,   0,   0,   0 } } },
-    { ZVP_TR("苹果 P3 倾向", "Apple P3 Tone"),   ZVP_TR("苹果风", "Apple P3"), { {  10,   3,   5,   4,   4,   0,   0,   0 } } },
-    { ZVP_TR("清晰冷白监看", "Crisp Cool White"),ZVP_TR("冷白", "Cool"),       { {  -8,   0,   4,   6,   2,   0,   0,   0 } } },
-    { ZVP_TR("户外高反差", "Outdoor Hi-Con"),    ZVP_TR("高对比", "Hi-Con"),   { {   2,   0,   6,  12,   5,   0,   0,   0 } } },
-    { ZVP_TR("低饱和灰度向", "Low-Sat Neutral"), ZVP_TR("低饱和", "Low-Sat"),  { {   0,   0, -14,   2,   0,   0,   0,   0 } } },
+    { ZVP_TR("自定义调节", "Custom Adjust", "Tự chỉnh"),     ZVP_TR("自定义", "Custom", "Tùy chỉnh"),   { {   0,   0,   0,   0,   0,   0,   0,   0 } } },
+    { ZVP_TR("D65 标准中性", "D65 Standard", "Chuẩn D65"),    ZVP_TR("D65标准", "D65 Std", "D65"), { {   6,   2,   0,   2,   0,   0,   0,   0 } } },
+    { ZVP_TR("苹果 P3 倾向", "Apple P3 Tone", "Tông Apple P3"),   ZVP_TR("苹果风", "Apple P3", "Apple P3"), { {  10,   3,   5,   4,   4,   0,   0,   0 } } },
+    { ZVP_TR("清晰冷白监看", "Crisp Cool White", "Trắng lạnh"),ZVP_TR("冷白", "Cool", "Lạnh"),       { {  -8,   0,   4,   6,   2,   0,   0,   0 } } },
+    { ZVP_TR("户外高反差", "Outdoor Hi-Con", "Tương phản cao ngoài trời"),    ZVP_TR("高对比", "Hi-Con", "T.phản cao"),   { {   2,   0,   6,  12,   5,   0,   0,   0 } } },
+    { ZVP_TR("低饱和灰度向", "Low-Sat Neutral", "Trung tính ít bão hòa"), ZVP_TR("低饱和", "Low-Sat", "Ít bão hòa"),  { {   0,   0, -14,   2,   0,   0,   0,   0 } } },
 };
 
 uint32_t zvp_cal_crc32(const void *data, size_t len)
@@ -586,7 +586,7 @@ void zvp_color_cal_init(zvp_color_cal_ctx_t *ctx, const zvp_color_cal_platform_o
     reset_all_profiles(ctx);
     ctx->initialized = true;
     snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
-             ZVP_TR("未开启 · 使用出厂面板校准", "OFF · Factory panel cal"));
+             ZVP_TR("未开启 · 使用出厂面板校准", "OFF · Factory panel cal", "Tắt · Màu LCD gốc"));
 }
 
 int zvp_color_cal_capture_factory(zvp_color_cal_ctx_t *ctx)
@@ -636,7 +636,7 @@ static int apply_internal(zvp_color_cal_ctx_t *ctx)
         if (crc != 0) {
             ctx->last_apply_rc = crc;
             snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                     ZVP_TR("读取原厂 Slot0 失败 (%d)", "Read Slot0 failed (%d)"), crc);
+                     ZVP_TR("读取原厂 Slot0 失败 (%d)", "Read Slot0 failed (%d)", "Lỗi đọc ô 0 (%d)"), crc);
             return crc;
         }
     } else if (!ctx->src_probed) {
@@ -665,18 +665,18 @@ static int apply_internal(zvp_color_cal_ctx_t *ctx)
         const char *blbl = zvp_cal_bright_label(ctx->active_bright, true);
         if (!ctx->enabled) {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                     ZVP_TR("已关闭 [%s] · 还原出厂校色", "OFF [%s] · Factory cal"), blbl);
+                     ZVP_TR("已关闭 [%s] · 还原出厂校色", "OFF [%s] · Factory cal", "Tắt [%s] · Màu gốc"), blbl);
         } else if (ctx->compare_original) {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                     ZVP_TR("对比原色 [%s] · 出厂色彩", "Compare [%s] · Stock"), blbl);
+                     ZVP_TR("对比原色 [%s] · 出厂色彩", "Compare [%s] · Stock", "So sánh [%s] · Màu gốc"), blbl);
         } else {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                     ZVP_TR("已生效 [%s] · %s", "Active [%s] · %s"),
+                     ZVP_TR("已生效 [%s] · %s", "Active [%s] · %s", "Đang dùng [%s] · %s"),
                      blbl, zvp_cal_get_preset(ctx->preset_idx)->name);
         }
     } else {
         snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                 ZVP_TR("下发 VPH 槽位失败 (%d)", "Write VPH failed (%d)"), rc);
+                 ZVP_TR("下发 VPH 槽位失败 (%d)", "Write VPH failed (%d)", "Lỗi ghi VPH (%d)"), rc);
     }
     return rc;
 }
@@ -694,7 +694,7 @@ static bool load_cfg_buffer(zvp_color_cal_ctx_t *ctx, const uint8_t *raw, size_t
         uint32_t expect_crc = zvp_cal_crc32(cfg, offsetof(zvp_cal_cfg_disk_t, crc32));
         if (cfg->crc32 != expect_crc) {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
-                     ZVP_TR("配置 CRC 校验失败，已忽略", "Cfg CRC error, ignored"));
+                     ZVP_TR("配置 CRC 校验失败，已忽略", "Cfg CRC error, ignored", "Bỏ qua cấu hình lỗi CRC"));
             return false;
         }
         ctx->enabled = (cfg->enabled != 0u);
@@ -721,7 +721,7 @@ static bool load_cfg_buffer(zvp_color_cal_ctx_t *ctx, const uint8_t *raw, size_t
         uint32_t expect_crc = zvp_cal_crc32(v1, offsetof(zvp_cal_cfg_disk_v1_t, crc32));
         if (v1->crc32 != expect_crc) {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
-                     ZVP_TR("配置 CRC 校验失败，已忽略", "Cfg CRC error, ignored"));
+                     ZVP_TR("配置 CRC 校验失败，已忽略", "Cfg CRC error, ignored", "Bỏ qua cấu hình lỗi CRC"));
             return false;
         }
         ctx->enabled = (v1->enabled != 0u);
@@ -771,7 +771,7 @@ int zvp_color_cal_boot_activate(zvp_color_cal_ctx_t *ctx)
     if (!load_cfg_buffer(ctx, raw, rlen, &migrated_v1)) {
         if (ctx->last_msg[0] == '\0') {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
-                     ZVP_TR("配置格式异常，已忽略", "Invalid cfg format, ignored"));
+                     ZVP_TR("配置格式异常，已忽略", "Invalid cfg format, ignored", "Bỏ qua cấu hình sai định dạng"));
         }
         return -EBADMSG;
     }
@@ -791,7 +791,7 @@ int zvp_color_cal_boot_activate(zvp_color_cal_ctx_t *ctx)
         return apply_internal(ctx);
     }
     snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
-             ZVP_TR("已读取配置 · 当前未开启", "Cfg loaded · Currently OFF"));
+             ZVP_TR("已读取配置 · 当前未开启", "Cfg loaded · Currently OFF", "Đã nạp cấu hình · Đang tắt"));
     return 0;
 }
 
@@ -874,7 +874,7 @@ int zvp_color_cal_select_bright(zvp_color_cal_ctx_t *ctx, uint8_t level, bool se
         int hw_rc = ctx->ops.set_bright_level(level);
         if (hw_rc < 0) {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                     ZVP_TR("切换原生亮度失败 (%d)", "Set bright failed (%d)"), hw_rc);
+                     ZVP_TR("切换原生亮度失败 (%d)", "Set bright failed (%d)", "Lỗi đặt độ sáng (%d)"), hw_rc);
             return hw_rc;
         }
     }
@@ -889,7 +889,7 @@ int zvp_color_cal_select_bright(zvp_color_cal_ctx_t *ctx, uint8_t level, bool se
         rc = apply_internal(ctx);
     } else {
         snprintf(ctx->last_msg, sizeof(ctx->last_msg),
-                 ZVP_TR("亮度已切至 %s · 校色未开启", "Bright %s · Cal OFF"),
+                 ZVP_TR("亮度已切至 %s · 校色未开启", "Bright %s · Cal OFF", "Sáng %s · Tắt cân màu"),
                  zvp_cal_bright_label(level, true));
     }
     if (persist_cfg) {
@@ -1110,7 +1110,7 @@ int zvp_color_cal_shutdown_reset(zvp_color_cal_ctx_t *ctx, bool delete_cfg)
     ctx->reapply_count = 0u;
     reset_all_profiles(ctx);
     snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
-             ZVP_TR("未开启 · 使用出厂面板校准", "OFF · Factory panel cal"));
+             ZVP_TR("未开启 · 使用出厂面板校准", "OFF · Factory panel cal", "Tắt · Màu LCD gốc"));
 
     int rc = 0;
     sync_source_templates(ctx, false);
