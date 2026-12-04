@@ -37,6 +37,8 @@ DEFAULT_SO = BUILD_SO if os.path.isfile(BUILD_SO) else PREBUILT_SO
 
 
 def resolve_default_so(lang: str = "zh") -> str:
+    if lang == "vi":
+        return os.path.join(REPO_ROOT, "build-arm-vi", "libzve10plugin.so")
     if lang == "en":
         return BUILD_SO_EN if os.path.isfile(BUILD_SO_EN) else PREBUILT_SO_EN
     return BUILD_SO if os.path.isfile(BUILD_SO) else PREBUILT_SO
@@ -747,8 +749,8 @@ def cmd_reboot(wait_sec: int = 30) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="ZV-E10 真机运行时探测与安装工具 (2.02 / 2.03)")
-    parser.add_argument("--lang", choices=["zh", "en"], default="zh",
-                        help="选择默认 UI 语言版本 (zh=中文默认, en=英文轻量版；未显式传 --so 时生效)")
+    parser.add_argument("--lang", choices=["zh", "en", "vi"], default="zh",
+                        help="选择默认 UI 语言版本 (zh=中文默认, en=英文轻量版, vi=越南语本地构建；未显式传 --so 时生效)")
     parser.add_argument("--so", default=None, help="显式指定 .so 路径 (默认按 --lang 自动选择 build-arm* 或 prebuilt)")
     parser.add_argument("--cam-py", default=None, help="显式指定 camtool cam.py 路径 (默认自动查找)")
     parser.add_argument("--check", action="store_true", help="检查 USB 通道、warm.mode 与固件校验字节")

@@ -35,52 +35,53 @@ typedef struct zvp_zoom_func_meta {
     uint8_t              movie_fid;
     const char          *zh;
     const char          *en;
+    const char          *vi;
 } zvp_zoom_func_meta_t;
 
 static const zvp_zoom_func_meta_t k_zoom_func_table[ZVP_ZOOM_FUNC_COUNT] = {
     [ZVP_ZOOM_FUNC_STOCK] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
-        "原厂默认(变焦)", "Stock (Zoom)"
+        "原厂默认(变焦)", "Stock (Zoom)", "Mặc định (zoom)"
     },
     [ZVP_ZOOM_FUNC_EXP_FOCUS] = {
         0u, ZVP_ZOOM_SLOT_PREF_AEL, ZVP_CUST_FID_FOCUS_MAG_S, ZVP_CUST_FID_FOCUS_MAG_M,
-        "放大对焦", "Focus Magnifier"
+        "放大对焦", "Focus Magnifier", "Phóng đại lấy nét"
     },
     [ZVP_ZOOM_FUNC_WB] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_WB, ZVP_CUST_FID_WB,
-        "白平衡", "White Balance"
+        "白平衡", "White Balance", "Cân bằng trắng"
     },
     [ZVP_ZOOM_FUNC_AEL] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_AEL_TOGGLE_S, ZVP_CUST_FID_AEL_TOGGLE_M,
-        "AE锁定", "AEL"
+        "AE锁定", "AEL", "Khóa AE"
     },
     [ZVP_ZOOM_FUNC_AF_MF] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_AFMF_TOGGLE, ZVP_CUST_FID_AFMF_TOGGLE,
-        "AF·MF切换", "AF/MF Toggle"
+        "AF·MF切换", "AF/MF Toggle", "Chuyển AF/MF"
     },
     [ZVP_ZOOM_FUNC_PEAKING] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PEAKING_S, ZVP_CUST_FID_PEAKING_M,
-        "峰值", "Peaking"
+        "峰值", "Peaking", "Viền nét"
     },
     [ZVP_ZOOM_FUNC_ZEBRA] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_ZEBRA_S, ZVP_CUST_FID_ZEBRA_M,
-        "斑马纹", "Zebra"
+        "斑马纹", "Zebra", "Sọc zebra"
     },
     [ZVP_ZOOM_FUNC_EXP_MODE] = {
         0u, ZVP_ZOOM_SLOT_ONLY_AEL, ZVP_CUST_FID_SHOOT_MODE, ZVP_CUST_FID_SHOOT_MODE,
-        "曝光模式P·A·S·M", "Exp Mode P/A/S/M"
+        "曝光模式P·A·S·M", "Exp Mode P/A/S/M", "Phơi sáng P/A/S/M"
     },
     [ZVP_ZOOM_FUNC_VIRTUAL_C2] = {
         ZVP_KEY_CUSTOM2, ZVP_ZOOM_SLOT_DIRECT, 0u, 0u,
-        "虚拟C2", "Virtual C2"
+        "虚拟C2", "Virtual C2", "Phím C2 ảo"
     },
     [ZVP_ZOOM_FUNC_VIRTUAL_C3] = {
         ZVP_KEY_CUSTOM3, ZVP_ZOOM_SLOT_DIRECT, 0u, 0u,
-        "虚拟C3", "Virtual C3"
+        "虚拟C3", "Virtual C3", "Phím C3 ảo"
     },
     [ZVP_ZOOM_FUNC_DISABLE] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
-        "变焦拨杆禁用", "Disable Lever"
+        "变焦拨杆禁用", "Disable Lever", "Tắt cần zoom"
     },
 };
 
@@ -230,12 +231,13 @@ uint32_t zvp_zoom_func_target_keycode(const zvp_input_state_t *st, bool is_w)
     return is_w ? plan.w_keycode : plan.t_keycode;
 }
 
-const char *zvp_zoom_func_label(zvp_zoom_func_t func, bool zh)
+const char *zvp_zoom_func_label(zvp_zoom_func_t func, zvp_label_lang_t lang)
 {
     if ((uint32_t)func >= (uint32_t)ZVP_ZOOM_FUNC_COUNT) {
         func = ZVP_ZOOM_FUNC_STOCK;
     }
-    return zh ? k_zoom_func_table[func].zh : k_zoom_func_table[func].en;
+    if (lang == ZVP_LABEL_VI) return k_zoom_func_table[func].vi;
+    return lang == ZVP_LABEL_ZH ? k_zoom_func_table[func].zh : k_zoom_func_table[func].en;
 }
 
 void zvp_input_set_c1_mode(zvp_input_state_t *st, zvp_c1_mode_t mode)

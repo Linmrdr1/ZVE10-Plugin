@@ -189,7 +189,7 @@ void zvp_hires_init(zvp_hires_ctx_t *ctx, const zvp_hires_platform_ops_t *ops)
     ctx->last_err = ZVP_HIRES_ERR_NONE;
     ctx->last_err_site = -1;
     snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-             ZVP_TR("未开启 · 保持原厂 4K 30p", "Off · Stock 4K 30p"));
+             ZVP_TR("未开启 · 保持原厂 4K 30p", "Off · Stock 4K 30p", "Tắt · 4K 30p gốc"));
     ctx->initialized = true;
 }
 
@@ -230,7 +230,7 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         ctx->last_err = ZVP_HIRES_ERR_NO_OPS;
         ctx->last_err_site = -1;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-                 ZVP_TR("内存读写接口未就绪", "Phys I/O not ready"));
+                 ZVP_TR("内存读写接口未就绪", "Phys I/O not ready", "I/O vật lý chưa sẵn sàng"));
         return -ENODEV;
     }
 
@@ -238,7 +238,7 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         ctx->last_err = ZVP_HIRES_ERR_ORIL_HDR;
         ctx->last_err_site = -1;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-                 ZVP_TR("ORIL 版本指纹不匹配，已拒写", "ORIL mismatch, aborted"));
+                 ZVP_TR("ORIL 版本指纹不匹配，已拒写", "ORIL mismatch, aborted", "Sai ORIL, đã dừng"));
         return -EINVAL;
     }
 
@@ -248,7 +248,7 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         ctx->last_err = ZVP_HIRES_ERR_PREFLIGHT;
         ctx->last_err_site = bad_idx;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("预检字节不匹配 (#%d)，已拒写", "Preflight mismatch (#%d)"),
+                 ZVP_TR("预检字节不匹配 (#%d)，已拒写", "Preflight mismatch (#%d)", "Sai dữ liệu ban đầu (#%d)"),
                  (int)bad_idx);
         return prc;
     }
@@ -271,8 +271,8 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
             ctx->last_err_site = (int32_t)i;
             ctx->last_written = written;
             snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                     rb_ok ? ZVP_TR("写入校验失败 (#%u)，已回滚", "Write fail (#%u), rolled back")
-                           : ZVP_TR("写入与回滚失败 (#%u)", "Write & rollback fail (#%u)"),
+                     rb_ok ? ZVP_TR("写入校验失败 (#%u)，已回滚", "Write fail (#%u), rolled back", "Lỗi ghi (#%u), đã hoàn tác")
+                           : ZVP_TR("写入与回滚失败 (#%u)", "Write & rollback fail (#%u)", "Lỗi ghi và hoàn tác (#%u)"),
                      (unsigned)i);
             return wrc;
         }
@@ -289,22 +289,22 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
     if (mode == ZVP_HIRES_MODE_49K_100M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
                  ZVP_TR("已开启 1080p 100M (8/11) · 用 4K 30p 100M 录片",
-                        "Active 1080p 100M (8/11) · 4K 30p 100M"));
+                        "Active 1080p 100M (8/11) · 4K 30p 100M", "Bật 1080p 100M (8/11) · 4K 30p 100M"));
     } else if (mode == ZVP_HIRES_MODE_49K_150M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
                  ZVP_TR("已开启 1080p 150M (11/11) · 用 4K 30p 100M 录片",
-                        "Active 1080p 150M (11/11) · 4K 30p 100M"));
+                        "Active 1080p 150M (11/11) · 4K 30p 100M", "Bật 1080p 150M (11/11) · 4K 30p 100M"));
     } else if (mode == ZVP_HIRES_MODE_49K_4K_150M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
                  ZVP_TR("已开启 4K 150M 8bit (3/11) · 用 4K 30p 100M 录片",
-                        "Active 4K 150M 8bit (3/11) · 4K 30p 100M"));
+                        "Active 4K 150M 8bit (3/11) · 4K 30p 100M", "Bật 4K 150M 8-bit (3/11) · 4K 30p 100M"));
     } else if (mode == ZVP_HIRES_MODE_49K_200M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
                  ZVP_TR("已开启 1080p 200M (11/11) · 需高速卡+4K30p",
-                        "Active 1080p 200M (11/11) · V60+ & 4K30p"));
+                        "Active 1080p 200M (11/11) · V60+ & 4K30p", "Bật 1080p 200M (11/11) · V60+ và 4K30p"));
     } else {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已关闭 · 已恢复原厂 4K 30p", "Off · Restored Stock 4K 30p"));
+                 ZVP_TR("已关闭 · 已恢复原厂 4K 30p", "Off · Restored Stock 4K 30p", "Tắt · Đã khôi phục 4K 30p gốc"));
     }
     return 0;
 }

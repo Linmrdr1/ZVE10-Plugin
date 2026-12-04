@@ -25,6 +25,12 @@ SAMPLE_KEMCO = (
 
 
 class ProbeRuntimeTests(unittest.TestCase):
+    def test_vietnamese_ui_selects_its_own_build(self) -> None:
+        self.assertEqual(
+            probe.resolve_default_so("vi"),
+            os.path.join(REPO_ROOT, "build-arm-vi", "libzve10plugin.so"),
+        )
+
     def test_kemco_warm_mode_roundtrip_exact_1_byte(self) -> None:
         cur, off = probe.parse_kemco_warm_mode(SAMPLE_KEMCO)
         self.assertEqual(cur, "2")

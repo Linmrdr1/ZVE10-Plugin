@@ -3292,8 +3292,8 @@ static void test_zoom_lever_remap(void)
     /* 验证全部 11 个配置项的标签与目标键码表有效性 */
     assert(ZVP_ZOOM_FUNC_COUNT == 11);
     for (uint32_t f = 0u; f < ZVP_ZOOM_FUNC_COUNT; f++) {
-        const char *zh = zvp_zoom_func_label((zvp_zoom_func_t)f, true);
-        const char *en = zvp_zoom_func_label((zvp_zoom_func_t)f, false);
+        const char *zh = zvp_zoom_func_label((zvp_zoom_func_t)f, ZVP_LABEL_ZH);
+        const char *en = zvp_zoom_func_label((zvp_zoom_func_t)f, ZVP_LABEL_EN);
         assert(zh && zh[0] != '\0');
         assert(en && en[0] != '\0');
         zvp_input_set_zoom_map(&st, (zvp_zoom_func_t)f, ZVP_ZOOM_FUNC_STOCK);

@@ -55,6 +55,8 @@ description: >-
      - **英文轻量版**：`prebuilt/libzve10plugin-en.so`（仅保留 ASCII 与必备摄影符号/图标，精简体积）
    - **选包规则**：根据当前用户对话语言自动决定（中文对话默认用 `--lang zh` / `prebuilt/libzve10plugin.so`；英文或其他非中文用户默认用 `--lang en` / `prebuilt/libzve10plugin-en.so`；若用户明确指定语言或不确定，按用户要求切换）。
 
+   - 越南语用户请选择源码构建的越南语界面（见 [README.vi.md](../../../README.vi.md)），对应选择器为 `--lang vi`。仓库未提供越南语预编译包。
+
 2. **优先使用仓库内置预编译产物**（推荐，普通用户无需安装交叉编译工具链）：
    对选定版本执行 ABI 校验：
    ```powershell

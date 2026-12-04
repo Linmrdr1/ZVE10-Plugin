@@ -180,7 +180,7 @@ void zvp_opengate_init(zvp_opengate_ctx_t *ctx, const zvp_opengate_platform_ops_
         ctx->ops = *ops;
     }
     snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-             ZVP_TR("片门 3:2 已就绪 (默认关闭)", "Open Gate 3:2 Ready (OFF)"));
+             ZVP_TR("片门 3:2 已就绪 (默认关闭)", "Open Gate 3:2 Ready (OFF)", "Open Gate 3:2 sẵn sàng (tắt)"));
 }
 
 int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
@@ -192,14 +192,14 @@ int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
         ctx->last_err = ZVP_OPENGATE_ERR_NO_OPS;
         ctx->last_err_site = -1;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-                 ZVP_TR("未就绪: 缺少物理内存接口", "Not ready: missing phys ops"));
+                 ZVP_TR("未就绪: 缺少物理内存接口", "Not ready: missing phys ops", "Thiếu thao tác I/O vật lý"));
         return -1;
     }
     if (!verify_oril_header(ctx)) {
         ctx->last_err = ZVP_OPENGATE_ERR_ORIL_HDR;
         ctx->last_err_site = -1;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-                 ZVP_TR("固件不匹配: av-cam ORIL 头异常", "FW mismatch: ORIL hdr error"));
+                 ZVP_TR("固件不匹配: av-cam ORIL 头异常", "FW mismatch: ORIL hdr error", "Sai firmware: lỗi đầu ORIL"));
         return -1;
     }
 
@@ -208,7 +208,7 @@ int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
         ctx->last_err = ZVP_OPENGATE_ERR_PREFLIGHT;
         ctx->last_err_site = bad_idx;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("预检失败 @ site#%d (0x%08X)", "Preflight fail @ #%d (0x%08X)"),
+                 ZVP_TR("预检失败 @ site#%d (0x%08X)", "Preflight fail @ #%d (0x%08X)", "Lỗi kiểm tra #%d (0x%08X)"),
                  (int)bad_idx,
                  (bad_idx >= 0 && (uint32_t)bad_idx < ZVP_OPENGATE_SITE_COUNT)
                      ? k_opengate_sites[bad_idx].pa
@@ -224,7 +224,7 @@ int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
             ctx->last_err = ZVP_OPENGATE_ERR_PREFLIGHT;
             ctx->last_err_site = (int32_t)i;
             snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                     ZVP_TR("快照读取失败 @ site#%u", "Snapshot fail @ #%u"), (unsigned)i);
+                     ZVP_TR("快照读取失败 @ site#%u", "Snapshot fail @ #%u", "Lỗi lưu trạng thái #%u"), (unsigned)i);
             return -1;
         }
     }
@@ -245,8 +245,8 @@ int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
             ctx->last_err = rollback_ok ? ZVP_OPENGATE_ERR_WRITE_ROLLED : ZVP_OPENGATE_ERR_ROLLBACK_FAIL;
             ctx->last_err_site = (int32_t)i;
             snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                     rollback_ok ? ZVP_TR("写入失败并已回滚 @ site#%u", "Write fail, rolled back #%u")
-                                 : ZVP_TR("写入及回滚失败 @ site#%u", "Write & rollback fail #%u"),
+                     rollback_ok ? ZVP_TR("写入失败并已回滚 @ site#%u", "Write fail, rolled back #%u", "Lỗi ghi, đã hoàn tác #%u")
+                                 : ZVP_TR("写入及回滚失败 @ site#%u", "Write & rollback fail #%u", "Lỗi ghi và hoàn tác #%u"),
                      (unsigned)i);
             return -1;
         }
@@ -263,19 +263,19 @@ int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
 
     if (mode == ZVP_OPENGATE_MODE_51K_32) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("5.1K/4.1K 真 3:2 已启用 (改写 %u 位点)", "5.1K/4.1K 3:2 ON (%u sites)"),
+                 ZVP_TR("5.1K/4.1K 真 3:2 已启用 (改写 %u 位点)", "5.1K/4.1K 3:2 ON (%u sites)", "Bật 5.1K/4.1K 3:2 (%u vị trí)"),
                  (unsigned)written);
     } else if (mode == ZVP_OPENGATE_MODE_2K_FULL_24P) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("全幅 2K 24p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 24p ON (%u sites)"),
+                 ZVP_TR("全幅 2K 24p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 24p ON (%u sites)", "Bật toàn khung 2K 24p (%u vị trí)"),
                  (unsigned)written);
     } else if (mode == ZVP_OPENGATE_MODE_2K_FULL_30P) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("全幅 2K 25/30p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 25/30p ON (%u sites)"),
+                 ZVP_TR("全幅 2K 25/30p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 25/30p ON (%u sites)", "Bật toàn khung 2K 25/30p (%u vị trí)"),
                  (unsigned)written);
     } else {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已还原原厂 16:9 (恢复 %u 位点)", "Restored Stock 16:9 (%u sites)"),
+                 ZVP_TR("已还原原厂 16:9 (恢复 %u 位点)", "Restored Stock 16:9 (%u sites)", "Đã về 16:9 gốc (%u vị trí)"),
                  (unsigned)written);
     }
     return 0;

@@ -4,6 +4,7 @@ build-host-en/
 build-host-wsl/
 build-arm/
 build-arm-en/
+build-arm-vi/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake

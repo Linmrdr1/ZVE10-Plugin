@@ -15,7 +15,7 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
   <a href="#sponsor"><img src="https://img.shields.io/badge/Sponsor-Token%20Support-ff69b4?style=flat-square&logo=githubsponsors&logoColor=white" height="20" alt="Sponsor"></a>
 </p>
 
-**English** · [简体中文](README.md)
+**English** · [简体中文](README.md) · [Tiếng Việt](README.vi.md)
 
 [Key Features](#-key-features) · [For AI Agents](#-if-you-are-an-ai-agent-start-here) · [User Guide](#-user-guide) · [Feature Roadmap](#-feature-roadmap) · [Safety](#-safety--recovery) · [Developer Guide](#️-installation--developer-guide) · [Community](#-community) · [Sponsor](#sponsor) · [Acknowledgments](#-acknowledgments)
 
@@ -168,6 +168,19 @@ uv run --with pyelftools python tools/verify_elf_abi.py prebuilt/libzve10plugin.
 # Regenerate ZH & EN subset fonts if UI strings were edited
 uv run --with pillow python tools/gen_zh_font.py
 ```
+
+The Vietnamese UI is a source build. Configure a separate directory with
+`-DZVP_LANG_VI=ON` with `ZVP_LANG_EN` disabled.
+
+```bash
+cmake -S . -B build-arm-vi -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake -DZVP_LANG_VI=ON
+cmake --build build-arm-vi -j
+```
+
+The language selector `--lang vi` uses `build-arm-vi/libzve10plugin.so`.
+The generated Vietnamese fonts are included. To regenerate them, pass the
+[Barlow Semi Condensed Regular font](https://github.com/google/fonts/blob/a04e6ec99c9aed70c07bcefd8ef4de8b17673cdc/ofl/barlowsemicondensed/BarlowSemiCondensed-Regular.ttf)
+to `python tools/gen_zh_font.py --vi-font PATH_TO_TTF` with Pillow installed.
 
 ### 3. Load onto Camera via USB
 The helper script supports `--lang en` (English UI) and `--lang zh` (Chinese default), preferring matching local `build-arm*` outputs and falling back to [`prebuilt/libzve10plugin-en.so`](prebuilt/libzve10plugin-en.so) or [`prebuilt/libzve10plugin.so`](prebuilt/libzve10plugin.so), using `third_party/camtool/cam.py` (overridable via `--cam-py` / `ZVP_CAM_PY`).
