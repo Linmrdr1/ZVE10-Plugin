@@ -13,11 +13,17 @@ _Static_assert(sizeof(zvp_lut_cfg_look_t) == 38, "zvp_lut_cfg_look_t must be 38 
 _Static_assert(offsetof(zvp_lut_cfg_disk_v2_t, sharpness) == 40u + ZVP_LUT_VISIBLE_LOOKS * 38u, "v2 cfg sharpness offset mismatch");
 _Static_assert(offsetof(zvp_lut_cfg_disk_v2_t, crc32) == 40u + ZVP_LUT_VISIBLE_LOOKS * 39u, "v2 cfg crc32 offset mismatch");
 _Static_assert(sizeof(zvp_lut_cfg_disk_v2_t) == 44u + ZVP_LUT_VISIBLE_LOOKS * 39u, "v2 cfg size mismatch");
+_Static_assert(offsetof(zvp_lut_cfg_disk_v3_t, sharpness) == 40u + ZVP_LUT_VISIBLE_LOOKS * 38u, "v3 cfg sharpness offset mismatch");
+_Static_assert(offsetof(zvp_lut_cfg_disk_v3_t, grain) == 40u + ZVP_LUT_VISIBLE_LOOKS * 39u, "v3 cfg grain offset mismatch");
+_Static_assert(offsetof(zvp_lut_cfg_disk_v3_t, soft) == 40u + ZVP_LUT_VISIBLE_LOOKS * 40u, "v3 cfg soft offset mismatch");
+_Static_assert(offsetof(zvp_lut_cfg_disk_v3_t, crc32) == 40u + ZVP_LUT_VISIBLE_LOOKS * 41u, "v3 cfg crc32 offset mismatch");
+_Static_assert(sizeof(zvp_lut_cfg_disk_v3_t) == 44u + ZVP_LUT_VISIBLE_LOOKS * 41u, "v3 cfg size mismatch");
 _Static_assert(offsetof(zvp_lut_cfg_disk_t, sharpness) == 40u + ZVP_LUT_VISIBLE_LOOKS * 38u, "cfg sharpness offset mismatch");
 _Static_assert(offsetof(zvp_lut_cfg_disk_t, grain) == 40u + ZVP_LUT_VISIBLE_LOOKS * 39u, "cfg grain offset mismatch");
 _Static_assert(offsetof(zvp_lut_cfg_disk_t, soft) == 40u + ZVP_LUT_VISIBLE_LOOKS * 40u, "cfg soft offset mismatch");
-_Static_assert(offsetof(zvp_lut_cfg_disk_t, crc32) == 40u + ZVP_LUT_VISIBLE_LOOKS * 41u, "cfg crc32 offset mismatch");
-_Static_assert(sizeof(zvp_lut_cfg_disk_t) == 44u + ZVP_LUT_VISIBLE_LOOKS * 41u, "zvp_lut_cfg_disk_t size mismatch");
+_Static_assert(offsetof(zvp_lut_cfg_disk_t, favorite_ids) == 40u + ZVP_LUT_VISIBLE_LOOKS * 41u, "cfg favorite_ids offset mismatch");
+_Static_assert(offsetof(zvp_lut_cfg_disk_t, crc32) == 44u + ZVP_LUT_VISIBLE_LOOKS * (41u + ZVP_LUT_ID_BYTES), "cfg crc32 offset mismatch");
+_Static_assert(sizeof(zvp_lut_cfg_disk_t) == 48u + ZVP_LUT_VISIBLE_LOOKS * (41u + ZVP_LUT_ID_BYTES), "zvp_lut_cfg_disk_t size mismatch");
 #endif
 
 /* ZV-E10 原厂 Standard 6500K 8-Coef 实机标定基准（供 strength10 插值归零） */
@@ -515,7 +521,16 @@ static int parse_bundle_into_ctx(zvp_lut_ctx_t *ctx, const uint8_t *bytes, size_
 
 static bool cfg_valid(const zvp_lut_cfg_disk_t *cfg)
 {
-    if (!cfg || cfg->magic != ZVP_LUT_CFG_MAGIC || cfg->version != ZVP_LUT_CFG_VERSION) {
+    if (!cfg || cfg->magic != ZVP_LUT_CFG_MAGIC || cfg->version != ZVP_LUT_CFG_VERSION ||
+        cfg->favorite_count > ZVP_LUT_VISIBLE_LOOKS) {
+        return false;
+    }
+    return zvp_lut_crc32(cfg, sizeof(*cfg) - sizeof(cfg->crc32)) == cfg->crc32;
+}
+
+static bool cfg_valid_v3(const zvp_lut_cfg_disk_v3_t *cfg)
+{
+    if (!cfg || cfg->magic != ZVP_LUT_CFG_MAGIC || cfg->version != ZVP_LUT_CFG_VERSION_V3) {
         return false;
     }
     return zvp_lut_crc32(cfg, sizeof(*cfg) - sizeof(cfg->crc32)) == cfg->crc32;
@@ -534,30 +549,65 @@ static bool read_cfg_from_disk(const zvp_lut_ctx_t *ctx, zvp_lut_cfg_disk_t *out
     if (!ctx || !ctx->ops.read_file || !out_cfg) {
         return false;
     }
-    zvp_lut_cfg_disk_t buf;
-    size_t got = 0u;
-    memset(&buf, 0, sizeof(buf));
-    if (ctx->ops.read_file(ZVP_LUT_CFG_PATH, &buf, sizeof(buf), &got) != 0) {
+    zvp_lut_cfg_disk_t *buf = (zvp_lut_cfg_disk_t *)calloc(1u, sizeof(zvp_lut_cfg_disk_t));
+    if (!buf) {
         return false;
     }
-    if (got == sizeof(buf) && cfg_valid(&buf)) {
-        *out_cfg = buf;
-        return true;
-    }
-    if (got == sizeof(zvp_lut_cfg_disk_v2_t)) {
-        zvp_lut_cfg_disk_v2_t v2;
-        memcpy(&v2, &buf, sizeof(v2));
-        if (cfg_valid_v2(&v2)) {
-            memset(out_cfg, 0, sizeof(*out_cfg));
-            out_cfg->magic = ZVP_LUT_CFG_MAGIC;
-            out_cfg->version = ZVP_LUT_CFG_VERSION;
-            memcpy(out_cfg->selected_id, v2.selected_id, sizeof(out_cfg->selected_id));
-            memcpy(out_cfg->looks, v2.looks, sizeof(out_cfg->looks));
-            memcpy(out_cfg->sharpness, v2.sharpness, sizeof(out_cfg->sharpness));
-            return true;
+    size_t got = 0u;
+    bool ok = false;
+    if (ctx->ops.read_file(ZVP_LUT_CFG_PATH, buf, sizeof(*buf), &got) == 0) {
+        if (got == sizeof(*buf) && cfg_valid(buf)) {
+            *out_cfg = *buf;
+            ok = true;
+        } else if (got == sizeof(zvp_lut_cfg_disk_v3_t)) {
+            zvp_lut_cfg_disk_v3_t v3;
+            memcpy(&v3, buf, sizeof(v3));
+            if (cfg_valid_v3(&v3)) {
+                memset(out_cfg, 0, sizeof(*out_cfg));
+                out_cfg->magic = ZVP_LUT_CFG_MAGIC;
+                out_cfg->version = ZVP_LUT_CFG_VERSION;
+                memcpy(out_cfg->selected_id, v3.selected_id, sizeof(out_cfg->selected_id));
+                memcpy(out_cfg->looks, v3.looks, sizeof(out_cfg->looks));
+                memcpy(out_cfg->sharpness, v3.sharpness, sizeof(out_cfg->sharpness));
+                memcpy(out_cfg->grain, v3.grain, sizeof(out_cfg->grain));
+                memcpy(out_cfg->soft, v3.soft, sizeof(out_cfg->soft));
+                ok = true;
+            }
+        } else if (got == sizeof(zvp_lut_cfg_disk_v2_t)) {
+            zvp_lut_cfg_disk_v2_t v2;
+            memcpy(&v2, buf, sizeof(v2));
+            if (cfg_valid_v2(&v2)) {
+                memset(out_cfg, 0, sizeof(*out_cfg));
+                out_cfg->magic = ZVP_LUT_CFG_MAGIC;
+                out_cfg->version = ZVP_LUT_CFG_VERSION;
+                memcpy(out_cfg->selected_id, v2.selected_id, sizeof(out_cfg->selected_id));
+                memcpy(out_cfg->looks, v2.looks, sizeof(out_cfg->looks));
+                memcpy(out_cfg->sharpness, v2.sharpness, sizeof(out_cfg->sharpness));
+                ok = true;
+            }
         }
     }
-    return false;
+    free(buf);
+    return ok;
+}
+
+static void lut_refresh_favorite_flags(zvp_lut_ctx_t *ctx)
+{
+    if (!ctx) return;
+    memset(ctx->favorite, 0, sizeof(ctx->favorite));
+    uint32_t fcnt = (ctx->favorite_count <= ZVP_LUT_VISIBLE_LOOKS)
+                        ? (uint32_t)ctx->favorite_count
+                        : (uint32_t)ZVP_LUT_VISIBLE_LOOKS;
+    for (uint32_t i = 1u; i < ctx->num_slots; i++) {
+        const char *id = ctx->look_ids[i];
+        if (!id[0]) continue;
+        for (uint32_t f = 0u; f < fcnt; f++) {
+            if (id_equal(id, ctx->favorite_ids[f])) {
+                ctx->favorite[i] = true;
+                break;
+            }
+        }
+    }
 }
 
 static void load_cfg_from_disk(zvp_lut_ctx_t *ctx)
@@ -567,33 +617,54 @@ static void load_cfg_from_disk(zvp_lut_ctx_t *ctx)
         return;
     }
 
-    zvp_lut_cfg_disk_t cfg;
-    if (!read_cfg_from_disk(ctx, &cfg)) {
+    zvp_lut_cfg_disk_t *cfg = (zvp_lut_cfg_disk_t *)calloc(1u, sizeof(zvp_lut_cfg_disk_t));
+    if (!cfg) {
+        lut_refresh_favorite_flags(ctx);
         return;
+    }
+    if (!read_cfg_from_disk(ctx, cfg)) {
+        free(cfg);
+        lut_refresh_favorite_flags(ctx);
+        return;
+    }
+
+    uint32_t fcnt = (cfg->favorite_count <= ZVP_LUT_VISIBLE_LOOKS)
+                        ? (uint32_t)cfg->favorite_count
+                        : (uint32_t)ZVP_LUT_VISIBLE_LOOKS;
+    memset(ctx->favorite_ids, 0, sizeof(ctx->favorite_ids));
+    ctx->favorite_count = 0u;
+    for (uint32_t f = 0u; f < fcnt; f++) {
+        if (cfg->favorite_ids[f][0] != '\0') {
+            memcpy(ctx->favorite_ids[ctx->favorite_count], cfg->favorite_ids[f], ZVP_LUT_ID_BYTES);
+            ctx->favorite_ids[ctx->favorite_count][ZVP_LUT_ID_BYTES - 1u] = '\0';
+            ctx->favorite_count++;
+        }
     }
 
     for (uint32_t i = 1u; i < ctx->num_slots; i++) {
         const char *id = ctx->look_ids[i];
-        if (id_equal(id, cfg.selected_id)) {
+        if (id_equal(id, cfg->selected_id)) {
             ctx->active_sel = i;
         }
         for (uint32_t j = 0u; j < ZVP_LUT_VISIBLE_LOOKS; j++) {
-            const zvp_lut_cfg_look_t *entry = &cfg.looks[j];
+            const zvp_lut_cfg_look_t *entry = &cfg->looks[j];
             if (id_equal(id, entry->id) && zvp_lut_adjust_valid(entry->adjust)) {
                 ctx->adjust[i] = entry->adjust;
-                if (zvp_lut_sharpness_valid(cfg.sharpness[j])) {
-                    ctx->sharpness[i] = cfg.sharpness[j];
+                if (zvp_lut_sharpness_valid(cfg->sharpness[j])) {
+                    ctx->sharpness[i] = cfg->sharpness[j];
                 }
-                if (zvp_lut_grain_valid(cfg.grain[j])) {
-                    ctx->grain[i] = cfg.grain[j];
+                if (zvp_lut_grain_valid(cfg->grain[j])) {
+                    ctx->grain[i] = cfg->grain[j];
                 }
-                if (zvp_lut_soft_valid(cfg.soft[j])) {
-                    ctx->soft[i] = cfg.soft[j];
+                if (zvp_lut_soft_valid(cfg->soft[j])) {
+                    ctx->soft[i] = cfg->soft[j];
                 }
                 break;
             }
         }
     }
+    free(cfg);
+    lut_refresh_favorite_flags(ctx);
 }
 
 static int save_cfg_to_disk(zvp_lut_ctx_t *ctx)
@@ -602,12 +673,14 @@ static int save_cfg_to_disk(zvp_lut_ctx_t *ctx)
         return -ENOSYS;
     }
 
-    zvp_lut_cfg_disk_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.magic = ZVP_LUT_CFG_MAGIC;
-    cfg.version = ZVP_LUT_CFG_VERSION;
+    zvp_lut_cfg_disk_t *cfg = (zvp_lut_cfg_disk_t *)calloc(1u, sizeof(zvp_lut_cfg_disk_t));
+    if (!cfg) {
+        return -ENOMEM;
+    }
+    cfg->magic = ZVP_LUT_CFG_MAGIC;
+    cfg->version = ZVP_LUT_CFG_VERSION;
     if (ctx->active_sel > 0u && ctx->active_sel < ctx->num_slots) {
-        memcpy(cfg.selected_id, ctx->look_ids[ctx->active_sel], ZVP_LUT_ID_BYTES);
+        memcpy(cfg->selected_id, ctx->look_ids[ctx->active_sel], ZVP_LUT_ID_BYTES);
     }
     uint32_t count = (ctx->num_slots > 1u) ? (ctx->num_slots - 1u) : 0u;
     if (count > ZVP_LUT_VISIBLE_LOOKS) {
@@ -615,15 +688,21 @@ static int save_cfg_to_disk(zvp_lut_ctx_t *ctx)
     }
     for (uint32_t j = 0u; j < count; j++) {
         uint32_t slot = j + 1u;
-        memcpy(cfg.looks[j].id, ctx->look_ids[slot], ZVP_LUT_ID_BYTES);
-        cfg.looks[j].adjust = ctx->adjust[slot];
-        cfg.sharpness[j] = ctx->sharpness[slot];
-        cfg.grain[j] = ctx->grain[slot];
-        cfg.soft[j] = ctx->soft[slot];
+        memcpy(cfg->looks[j].id, ctx->look_ids[slot], ZVP_LUT_ID_BYTES);
+        cfg->looks[j].adjust = ctx->adjust[slot];
+        cfg->sharpness[j] = ctx->sharpness[slot];
+        cfg->grain[j] = ctx->grain[slot];
+        cfg->soft[j] = ctx->soft[slot];
     }
-    cfg.crc32 = zvp_lut_crc32(&cfg, sizeof(cfg) - sizeof(cfg.crc32));
+    uint8_t fcnt = (ctx->favorite_count <= ZVP_LUT_VISIBLE_LOOKS) ? ctx->favorite_count : (uint8_t)ZVP_LUT_VISIBLE_LOOKS;
+    cfg->favorite_count = fcnt;
+    for (uint8_t f = 0u; f < fcnt; f++) {
+        memcpy(cfg->favorite_ids[f], ctx->favorite_ids[f], ZVP_LUT_ID_BYTES);
+    }
+    cfg->crc32 = zvp_lut_crc32(cfg, sizeof(*cfg) - sizeof(cfg->crc32));
 
-    int rc = ctx->ops.atomic_write_file(ZVP_LUT_DIR_PATH, ZVP_LUT_CFG_PATH, &cfg, sizeof(cfg));
+    int rc = ctx->ops.atomic_write_file(ZVP_LUT_DIR_PATH, ZVP_LUT_CFG_PATH, cfg, sizeof(*cfg));
+    free(cfg);
     ctx->last_cfg_rc = rc;
     if (rc == 0) {
         ctx->cfg_dirty = false;
@@ -1998,7 +2077,10 @@ int zvp_lut_full_reset(zvp_lut_ctx_t *ctx)
         ctx->sharpness[i] = ZVP_LUT_SHARPNESS_NATIVE;
         ctx->grain[i] = 0u;
         ctx->soft[i] = 0u;
+        ctx->favorite[i] = false;
     }
+    memset(ctx->favorite_ids, 0, sizeof(ctx->favorite_ids));
+    ctx->favorite_count = 0u;
     ctx->active_sel = 0u;
     ctx->fine_editing = false;
     ctx->fine_sel = 0u;
@@ -2397,5 +2479,88 @@ int zvp_lut_apply_palette_override(zvp_lut_ctx_t *ctx,
     if (refresh_ui_preview && ctx->active_sel < ctx->num_slots) {
         refresh_preview_if_needed(ctx, ctx->active_sel);
     }
+    return 0;
+}
+
+bool zvp_lut_is_favorite(const zvp_lut_ctx_t *ctx, uint32_t slot)
+{
+    if (!ctx || !ctx->initialized || slot == 0u || slot >= ctx->num_slots || slot >= ZVP_LUT_NUM_SLOTS) {
+        return false;
+    }
+    return ctx->favorite[slot];
+}
+
+uint32_t zvp_lut_favorite_count(const zvp_lut_ctx_t *ctx)
+{
+    if (!ctx || !ctx->initialized) {
+        return 0u;
+    }
+    uint32_t n = 0u;
+    for (uint32_t i = 1u; i < ctx->num_slots && i < ZVP_LUT_NUM_SLOTS; i++) {
+        if (ctx->favorite[i]) {
+            n++;
+        }
+    }
+    return n;
+}
+
+int zvp_lut_toggle_favorite(zvp_lut_ctx_t *ctx, uint32_t slot, bool *out_fav)
+{
+    if (!ctx || !ctx->initialized || !ctx->bundle_ready) {
+        return -EINVAL;
+    }
+    if (slot == 0u || slot >= ctx->num_slots || slot >= ZVP_LUT_NUM_SLOTS) {
+        return -EINVAL;
+    }
+    const char *id = ctx->look_ids[slot];
+    if (!id[0]) {
+        return -EINVAL;
+    }
+
+    int found = -1;
+    uint32_t fcnt = (ctx->favorite_count <= ZVP_LUT_VISIBLE_LOOKS)
+                        ? (uint32_t)ctx->favorite_count
+                        : (uint32_t)ZVP_LUT_VISIBLE_LOOKS;
+    for (uint32_t f = 0u; f < fcnt; f++) {
+        if (id_equal(id, ctx->favorite_ids[f])) {
+            found = (int)f;
+            break;
+        }
+    }
+
+    bool next_fav = false;
+    if (found >= 0) {
+        for (uint32_t k = (uint32_t)found; k + 1u < fcnt; k++) {
+            memcpy(ctx->favorite_ids[k], ctx->favorite_ids[k + 1u], ZVP_LUT_ID_BYTES);
+        }
+        if (fcnt > 0u) {
+            memset(ctx->favorite_ids[fcnt - 1u], 0, ZVP_LUT_ID_BYTES);
+            ctx->favorite_count = (uint8_t)(fcnt - 1u);
+        }
+        next_fav = false;
+    } else {
+        if (fcnt >= ZVP_LUT_VISIBLE_LOOKS) {
+            return -ENOSPC;
+        }
+        memcpy(ctx->favorite_ids[fcnt], id, ZVP_LUT_ID_BYTES);
+        ctx->favorite_ids[fcnt][ZVP_LUT_ID_BYTES - 1u] = '\0';
+        ctx->favorite_count = (uint8_t)(fcnt + 1u);
+        next_fav = true;
+    }
+    ctx->favorite[slot] = next_fav;
+    if (out_fav) {
+        *out_fav = next_fav;
+    }
+
+    if (ctx->ops.atomic_write_file) {
+        int wrc = save_cfg_to_disk(ctx);
+        if (wrc != 0) {
+            return wrc;
+        }
+    }
+    snprintf(ctx->last_msg, sizeof(ctx->last_msg),
+             next_fav ? ZVP_TR("已收藏: %s", "Favorited: %s", "Đã lưu: %s")
+                      : ZVP_TR("已取消收藏: %s", "Unfavorited: %s", "Đã bỏ lưu: %s"),
+             ctx->look_names[slot]);
     return 0;
 }

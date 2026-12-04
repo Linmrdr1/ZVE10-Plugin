@@ -1624,7 +1624,7 @@ static uint8_t  g_mock_lut_bundle_disk[ZVP_LUT_BUNDLE_MAX_BYTES];
 static size_t   g_mock_lut_bundle_disk_len = 0u;
 static uint8_t  g_mock_lut_sd_disk[ZVP_LUT_BUNDLE_MAX_BYTES];
 static size_t   g_mock_lut_sd_disk_len = 0u;
-static uint8_t  g_mock_lut_cfg_disk[4096];
+static uint8_t  g_mock_lut_cfg_disk[8192];
 static size_t   g_mock_lut_cfg_disk_len = 0u;
 
 static void reset_mock_lut_rtos_mem_only(void)
@@ -3813,6 +3813,77 @@ static void test_opengate_32_modes_and_guards(void)
     assert(zvp_opengate_shutdown(&ctx) == 0);
 }
 
+static void test_lut_favorites_and_v3_migration(void)
+{
+    reset_mock_lut_hw_and_disk();
+    zvp_lut_platform_ops_t ops;
+    init_default_lut_ops(&ops);
+
+    zvp_lut_ctx_t ctx;
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(ctx.num_slots > 12u);
+    assert(zvp_lut_favorite_count(&ctx) == 0u);
+    assert(!zvp_lut_is_favorite(&ctx, 0u));
+    assert(!zvp_lut_is_favorite(&ctx, ctx.num_slots));
+
+    bool fav_out = false;
+    assert(zvp_lut_toggle_favorite(&ctx, 0u, &fav_out) == -EINVAL);
+    assert(zvp_lut_toggle_favorite(&ctx, ctx.num_slots, &fav_out) == -EINVAL);
+
+    /* 1. 收藏两款滤镜并落盘 v4 配置 */
+    assert(zvp_lut_toggle_favorite(&ctx, 3u, &fav_out) == 0 && fav_out);
+    assert(zvp_lut_toggle_favorite(&ctx, 10u, &fav_out) == 0 && fav_out);
+    assert(zvp_lut_is_favorite(&ctx, 3u) && zvp_lut_is_favorite(&ctx, 10u));
+    assert(!zvp_lut_is_favorite(&ctx, 4u));
+    assert(zvp_lut_favorite_count(&ctx) == 2u);
+    assert(g_mock_lut_cfg_disk_len == sizeof(zvp_lut_cfg_disk_t));
+
+    /* 2. 重载后收藏状态精准恢复 */
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(zvp_lut_favorite_count(&ctx) == 2u);
+    assert(zvp_lut_is_favorite(&ctx, 3u) && zvp_lut_is_favorite(&ctx, 10u));
+
+    /* 3. 取消收藏并再次验证持久化 */
+    assert(zvp_lut_toggle_favorite(&ctx, 3u, &fav_out) == 0 && !fav_out);
+    assert(zvp_lut_favorite_count(&ctx) == 1u);
+    assert(!zvp_lut_is_favorite(&ctx, 3u) && zvp_lut_is_favorite(&ctx, 10u));
+
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(zvp_lut_favorite_count(&ctx) == 1u);
+    assert(zvp_lut_is_favorite(&ctx, 10u));
+
+    /* 4. 兼容读取旧版 v3 配置文件并无缝迁移到 v4 */
+    zvp_lut_cfg_disk_v3_t v3;
+    memset(&v3, 0, sizeof(v3));
+    v3.magic = ZVP_LUT_CFG_MAGIC;
+    v3.version = ZVP_LUT_CFG_VERSION_V3;
+    memcpy(v3.selected_id, ctx.look_ids[5], ZVP_LUT_ID_BYTES);
+    memcpy(v3.looks[0].id, ctx.look_ids[5], ZVP_LUT_ID_BYTES);
+    v3.looks[0].adjust = ctx.default_adjust[5];
+    v3.sharpness[0] = 2;
+    v3.grain[0] = 3u;
+    v3.soft[0] = 1u;
+    v3.crc32 = zvp_lut_crc32(&v3, sizeof(v3) - sizeof(v3.crc32));
+    memcpy(g_mock_lut_cfg_disk, &v3, sizeof(v3));
+    g_mock_lut_cfg_disk_len = sizeof(v3);
+
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(ctx.active_sel == 5u);
+    assert(ctx.sharpness[5] == 2 && ctx.grain[5] == 3u && ctx.soft[5] == 1u);
+    assert(zvp_lut_favorite_count(&ctx) == 0u);
+
+    /* 5. 安全复位应彻底清空收藏 */
+    assert(zvp_lut_toggle_favorite(&ctx, 5u, &fav_out) == 0 && fav_out);
+    assert(zvp_lut_favorite_count(&ctx) == 1u);
+    assert(zvp_lut_full_reset(&ctx) == 0);
+    assert(zvp_lut_favorite_count(&ctx) == 0u);
+    assert(!zvp_lut_is_favorite(&ctx, 5u));
+}
+
 int main(void)
 {
     test_gate_logic();
@@ -3830,6 +3901,7 @@ int main(void)
     test_lut_core_and_bundle();
     test_lut_param_bounds_and_set_value();
     test_lut_grain_soft_and_v2_migration();
+    test_lut_favorites_and_v3_migration();
     test_lut_dyn_chroma_compensation();
     test_menu_touch_logic();
     test_color_cal_logic();

@@ -667,12 +667,24 @@ static void lut_rebuild_visible_rows(zvp_ui_t *ui, const zvp_lut_ctx_t *lut)
         ui->lut_cat = ZVP_LUT_CAT_SONY;
     }
     uint8_t cnt = 0u;
+    if (ui->lut_cat == ZVP_LUT_CAT_FAV) {
+        for (uint32_t s = 1u; s < nslots && cnt < ZVP_LUT_NUM_SLOTS; s++) {
+            if (zvp_lut_is_favorite(lut, s)) {
+                ui->lut_row_slots[cnt++] = (uint8_t)s;
+            }
+        }
+        if (cnt == 0u) {
+            ui->lut_row_slots[cnt++] = 0xFFu; /* 空收藏提示占位行 */
+        }
+        ui->lut_visible_count = cnt;
+        return;
+    }
     for (uint32_t s = 1u; s < nslots && cnt < ZVP_LUT_NUM_SLOTS; s++) {
         if (lut_slot_category(lut, s) == ui->lut_cat) {
             ui->lut_row_slots[cnt++] = (uint8_t)s;
         }
     }
-    /* 若当前分类暂无条目（如后续自定义包），兜底展示全部可用 LUT 槽位 */
+    /* 若当前品牌分类暂无条目（如后续自定义包），兜底展示全部可用 LUT 槽位 */
     if (cnt == 0u) {
         for (uint32_t s = 1u; s < nslots && cnt < ZVP_LUT_NUM_SLOTS; s++) {
             ui->lut_row_slots[cnt++] = (uint8_t)s;
@@ -696,13 +708,17 @@ static void lut_focus_slot_or_cat(zvp_ui_t *ui, const zvp_lut_ctx_t *lut)
 {
     if (!ui || !lut) return;
     if (lut->active_sel > 0u && lut->active_sel < lut->num_slots) {
-        ui->lut_cat = lut_slot_category(lut, lut->active_sel);
+        if (!(ui->lut_cat == ZVP_LUT_CAT_FAV && zvp_lut_is_favorite(lut, lut->active_sel))) {
+            ui->lut_cat = lut_slot_category(lut, lut->active_sel);
+        }
         lut_rebuild_visible_rows(ui, lut);
         int row = lut_find_row_for_slot(ui, lut->active_sel);
         if (row >= 0 && ui->lut_row_btns[row]) {
             set_focus_obj(ui, ui->lut_row_btns[row]);
             return;
         }
+    } else if (ui->lut_cat == ZVP_LUT_CAT_FAV && zvp_lut_favorite_count(lut) == 0u) {
+        ui->lut_cat = ZVP_LUT_CAT_SONY;
     }
     lut_rebuild_visible_rows(ui, lut);
     if (ui->lut_cat_btns[ui->lut_cat]) {
@@ -760,6 +776,24 @@ static void trigger_lut_fine_reset(zvp_runtime_t *rt, const char *src)
     int rc = zvp_lut_reset_current_adjust(&rt->lut, true);
     rt->lut_cfg_dirty_ms = 0u;
     zvp_logf("[lut] fine reset slot=%u rc=%d src=%s", (unsigned)rt->lut.active_sel, rc, src ? src : "?");
+    zvp_ui_refresh(&rt->ui);
+}
+
+static void trigger_lut_favorite_toggle(zvp_runtime_t *rt, uint32_t slot, const char *src)
+{
+    if (!rt || slot == 0u || slot >= rt->lut.num_slots) return;
+    bool fav = false;
+    int rc = zvp_lut_toggle_favorite(&rt->lut, slot, &fav);
+    zvp_logf("[lut] fav toggle(%s) slot=%u -> fav=%d rc=%d total=%u",
+             src ? src : "?", (unsigned)slot, fav ? 1 : 0, rc,
+             (unsigned)zvp_lut_favorite_count(&rt->lut));
+    if (rt->ui.lut_cat == ZVP_LUT_CAT_FAV) {
+        lut_rebuild_visible_rows(&rt->ui, &rt->lut);
+        if (!fav && rt->ui.lut_row_slots[0] == 0xFFu &&
+            rt->ui.focused_obj && lv_obj_get_parent(rt->ui.focused_obj) == rt->ui.lut_list) {
+            set_focus_obj(&rt->ui, rt->ui.lut_cat_btns[ZVP_LUT_CAT_FAV]);
+        }
+    }
     zvp_ui_refresh(&rt->ui);
 }
 
@@ -846,7 +880,29 @@ static void on_lut_row_clicked(lv_event_t *e)
 {
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
+    lv_event_code_t code = lv_event_get_code(e);
     uint32_t row_idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+
+    if (code == LV_EVENT_LONG_PRESSED) {
+        if (!rt->ui.lut_sd_mode && row_idx < rt->ui.lut_visible_count) {
+            uint32_t sel = rt->ui.lut_row_slots[row_idx];
+            if (sel > 0u && sel < rt->lut.num_slots) {
+                rt->ui.lut_row_long_skip_idx = row_idx;
+                rt->ui.lut_row_long_skip_valid = true;
+                trigger_lut_favorite_toggle(rt, sel, "long_press");
+            }
+        }
+        return;
+    }
+    if (code != LV_EVENT_CLICKED) {
+        return;
+    }
+    if (rt->ui.lut_row_long_skip_valid && rt->ui.lut_row_long_skip_idx == row_idx) {
+        rt->ui.lut_row_long_skip_valid = false;
+        return;
+    }
+    rt->ui.lut_row_long_skip_valid = false;
+
     if (rt->ui.lut_sd_mode) {
         if (row_idx < lut_sd_visible_rows(&rt->ui)) {
             set_focus_obj(&rt->ui, rt->ui.lut_row_btns[row_idx]);
@@ -856,7 +912,7 @@ static void on_lut_row_clicked(lv_event_t *e)
     }
     if (row_idx >= rt->ui.lut_visible_count) return;
     uint32_t sel = rt->ui.lut_row_slots[row_idx];
-    if (sel == 0u || sel >= rt->lut.num_slots) return;
+    if (sel == 0u || sel == 0xFFu || sel >= rt->lut.num_slots) return;
     set_focus_obj(&rt->ui, rt->ui.lut_row_btns[row_idx]);
     if (rt->lut.active_sel == sel && rt->lut.hook_installed && rt->lut.last_apply_rc == 0) {
         /* 已高亮当前 LUT 且内核正常时再点，直接聚焦到右下微调第一项 */
@@ -914,6 +970,15 @@ static void on_lut_fine_reset_clicked(lv_event_t *e)
     if (!rt) return;
     set_focus_obj(&rt->ui, rt->ui.btn_lut_fine_reset);
     trigger_lut_fine_reset(rt, "touch_reset");
+}
+
+static void on_lut_fine_fav_clicked(lv_event_t *e)
+{
+    (void)e;
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt || rt->lut.active_sel == 0u) return;
+    set_focus_obj(&rt->ui, rt->ui.btn_lut_fine_fav);
+    trigger_lut_favorite_toggle(rt, rt->lut.active_sel, "touch_fine_fav");
 }
 
 enum {
@@ -1010,6 +1075,16 @@ static void update_lut_fine_visual(zvp_ui_t *ui, const zvp_runtime_t *rt)
                 lv_obj_set_y(ui->lut_vs_fill, val_y);
                 lv_obj_set_height(ui->lut_vs_fill, fh);
             }
+        }
+    }
+
+    if (ui->btn_lut_fine_fav) {
+        bool is_fav = zvp_lut_is_favorite(&rt->lut, fsel);
+        set_badge_checked(ui->btn_lut_fine_fav, ui->lbl_lut_fine_fav_txt, is_fav,
+                          is_fav ? ZVP_TR("已藏", "Fav", "Đã lưu") : ZVP_TR("收藏", "Fav", "Lưu"));
+        if (ui->lbl_lut_fine_fav_ico) {
+            lv_obj_set_style_text_color(ui->lbl_lut_fine_fav_ico,
+                                        is_fav ? ZVP_COLOR_BG_BLACK : ZVP_COLOR_WHITE, 0);
         }
     }
 }
@@ -1530,17 +1605,88 @@ static void on_pal_mode_clicked(lv_event_t *e)
     sync_pal_picker_popup_state(&rt->ui, rt);
 }
 
+static void sync_pal_picker_list(zvp_ui_t *ui, const zvp_runtime_t *rt)
+{
+    if (!ui || !rt || !ui->pal_picker_win) return;
+    uint32_t nslots = (rt->lut.num_slots > 0u && rt->lut.num_slots <= ZVP_LUT_NUM_SLOTS)
+                          ? rt->lut.num_slots
+                          : 1u;
+    uint32_t cur_sel = (rt->lut.active_sel < nslots) ? rt->lut.active_sel : 0u;
+
+    uint32_t cnt = 0u;
+    ui->pal_picker_slots[cnt++] = 0u; /* 原厂 */
+    for (uint32_t i = 1u; i < nslots && cnt < ZVP_LUT_NUM_SLOTS; i++) {
+        if (zvp_lut_is_favorite(&rt->lut, i)) {
+            ui->pal_picker_slots[cnt++] = (uint8_t)i;
+        }
+    }
+    ui->pal_picker_count = (uint8_t)cnt;
+    uint32_t display_rows = cnt;
+    if (cnt == 1u && display_rows < ZVP_LUT_NUM_SLOTS) {
+        ui->pal_picker_slots[display_rows++] = 0xFFu; /* 无收藏占位提示 */
+    }
+
+    for (uint32_t r = 0u; r < ZVP_LUT_NUM_SLOTS; r++) {
+        lv_obj_t *pb = ui->pal_picker_btns[r];
+        if (!pb) continue;
+        if (r >= display_rows) {
+            lv_obj_add_flag(pb, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_clear_flag(pb, LV_OBJ_FLAG_HIDDEN);
+        uint32_t slot = ui->pal_picker_slots[r];
+        lv_obj_t *pl = lv_obj_get_child(pb, 0);
+        char pbuf[40];
+        if (slot == 0u) {
+            snprintf(pbuf, sizeof(pbuf), "%s", ZVP_TR("原厂", "Stock", "Gốc"));
+        } else if (slot == 0xFFu) {
+            snprintf(pbuf, sizeof(pbuf), "%s", ZVP_TR("暂无收藏", "No Favs", "Trống"));
+        } else {
+            const char *sn = rt->lut.look_short_names[slot][0]
+                                 ? rt->lut.look_short_names[slot]
+                                 : zvp_lut_short_display_name(rt->lut.look_ids[slot], rt->lut.look_names[slot]);
+            snprintf(pbuf, sizeof(pbuf), "%s", sn);
+        }
+        if (pl) {
+            const char *cur_txt = lv_label_get_text(pl);
+            if (!cur_txt || strcmp(cur_txt, pbuf) != 0) {
+                lv_label_set_text(pl, pbuf);
+            }
+        }
+        if (slot == 0xFFu) {
+            lv_obj_clear_state(pb, LV_STATE_CHECKED);
+            if (pl) lv_obj_set_style_text_color(pl, ZVP_COLOR_TEXT_SUB, 0);
+        } else {
+            set_badge_checked(pb, pl, (slot == cur_sel), NULL);
+        }
+    }
+}
+
 static void on_pal_filter_clicked(lv_event_t *e)
 {
     (void)e;
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     rt->ui.pal_picker_open = !rt->ui.pal_picker_open;
-    zvp_logf("[pal_btn] filter -> open=%d tp=(%d,%d)",
+    zvp_logf("[pal_btn] filter -> open=%d fav=%u tp=(%d,%d)",
              rt->ui.pal_picker_open ? 1 : 0,
+             (unsigned)zvp_lut_favorite_count(&rt->lut),
              (int)rt->diag_last_tp_x, (int)rt->diag_last_tp_y);
+    if (rt->ui.pal_picker_open) {
+        sync_pal_picker_list(&rt->ui, rt);
+    }
     update_palette_pad_visual(&rt->ui, rt);
     sync_pal_picker_popup_state(&rt->ui, rt);
+    if (rt->ui.pal_picker_open && rt->ui.pal_picker_win) {
+        lv_obj_update_layout(rt->ui.pal_picker_win);
+        lv_obj_scroll_to_y(rt->ui.pal_picker_win, 0, LV_ANIM_OFF);
+        for (uint32_t r = 0u; r < rt->ui.pal_picker_count; r++) {
+            if (rt->ui.pal_picker_slots[r] == rt->lut.active_sel && rt->ui.pal_picker_btns[r]) {
+                lv_obj_scroll_to_view(rt->ui.pal_picker_btns[r], LV_ANIM_OFF);
+                break;
+            }
+        }
+    }
 }
 
 static void on_pal_reset_clicked(lv_event_t *e)
@@ -1661,11 +1807,14 @@ static void on_pal_picker_item_clicked(lv_event_t *e)
 {
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
-    uint32_t sel = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    uint32_t row = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     rt->ui.pal_picker_open = false;
+    uint32_t sel = (row < rt->ui.pal_picker_count) ? rt->ui.pal_picker_slots[row] : 0xFFu;
     if (sel < rt->lut.num_slots) {
         trigger_lut_preview_slot(rt, sel, true, "pal_picker");
     } else {
+        update_palette_pad_visual(&rt->ui, rt);
+        sync_pal_picker_popup_state(&rt->ui, rt);
         zvp_ui_sync_overlay(&rt->ui);
     }
 }
@@ -3139,27 +3288,33 @@ static void build_lut_page(zvp_ui_t *ui, lv_obj_t *page)
         lv_obj_set_style_pad_ver(row, 4, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_add_event_cb(row, on_lut_row_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_set_style_pad_column(row, 2, 0);
+        lv_obj_add_event_cb(row, on_lut_row_clicked, LV_EVENT_ALL, (void *)(uintptr_t)i);
 
         lv_obj_t *lbl_name = make_label(row, "LUT", &zvp_font_zh18, ZVP_COLOR_WHITE);
-        lv_obj_set_width(lbl_name, 80);
+        lv_obj_set_flex_grow(lbl_name, 1);
+        lv_obj_set_style_min_width(lbl_name, 46, 0);
         lv_label_set_long_mode(lbl_name, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_anim_duration(lbl_name, 3200, 0);
+
+        lv_obj_t *lbl_fav = make_label(row, "\xee\x80\x8a", &zvp_font_lut_icons, ZVP_COLOR_WHITE);
+        lv_obj_add_flag(lbl_fav, LV_OBJ_FLAG_HIDDEN);
 
         lv_obj_t *lbl_badge = make_label(row, "", &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
         lv_obj_set_style_text_align(lbl_badge, LV_TEXT_ALIGN_RIGHT, 0);
 
         ui->lut_row_btns[i] = row;
+        ui->lut_row_fav_icons[i] = lbl_fav;
         ui->lut_row_badges[i] = lbl_badge;
     }
 }
 
 static void build_lut_top_layer(zvp_ui_t *ui, lv_obj_t *parent)
 {
-    /* 置于滤镜二级菜单正上方的大号横栏：[⊘] [索尼] [富士] [哈苏] [理光] [松下] [阿莱] [宾徕] [SD] (110, 8, 482x42) */
+    /* 置于滤镜二级菜单正上方的大号横栏：[⊘] [★] [索尼] [富士] [哈苏] [理光] [松下] [阿莱] [宾徕] [SD] (110, 8, 522x42) */
     ui->lut_top_layer = lv_obj_create(parent);
     lv_obj_set_pos(ui->lut_top_layer, 110, 8);
-    lv_obj_set_size(ui->lut_top_layer, 482, 42);
+    lv_obj_set_size(ui->lut_top_layer, 522, 42);
     style_glass_panel(ui->lut_top_layer, 8);
     lv_obj_set_style_pad_all(ui->lut_top_layer, 3, 0);
     lv_obj_set_flex_flow(ui->lut_top_layer, LV_FLEX_FLOW_ROW);
@@ -3180,6 +3335,7 @@ static void build_lut_top_layer(zvp_ui_t *ui, lv_obj_t *parent)
     lv_obj_center(lbl_off);
 
     static const char *const k_cat_names[ZVP_LUT_CAT_COUNT] = {
+        "\xee\x80\x8a", /* U+E00A: ★ 收藏夹 */
         ZVP_TR("索尼", "Sony", "Sony"),
         ZVP_TR("富士", "Fuji", "Fuji"),
         ZVP_TR("哈苏", "Hassel", "Hassel"),
@@ -3190,13 +3346,15 @@ static void build_lut_top_layer(zvp_ui_t *ui, lv_obj_t *parent)
     };
     for (uint32_t c = 0u; c < ZVP_LUT_CAT_COUNT; c++) {
         lv_obj_t *cbtn = lv_button_create(ui->lut_top_layer);
-        lv_obj_set_size(cbtn, 56, 34);
+        lv_obj_set_size(cbtn, (c == ZVP_LUT_CAT_FAV) ? 32 : 56, 34);
         style_mono_btn(cbtn);
         lv_obj_set_style_radius(cbtn, 6, 0);
         lv_obj_set_style_pad_hor(cbtn, 1, 0);
         lv_obj_set_style_pad_ver(cbtn, 1, 0);
         lv_obj_add_event_cb(cbtn, on_lut_cat_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)c);
-        lv_obj_t *clbl = make_label(cbtn, k_cat_names[c], &zvp_font_zh18, ZVP_COLOR_WHITE);
+        lv_obj_t *clbl = make_label(cbtn, k_cat_names[c],
+                                    (c == ZVP_LUT_CAT_FAV) ? &zvp_font_lut_top_icons : &zvp_font_zh18,
+                                    ZVP_COLOR_WHITE);
         lv_obj_center(clbl);
         ui->lut_cat_btns[c] = cbtn;
     }
@@ -3216,11 +3374,11 @@ static void build_lut_top_layer(zvp_ui_t *ui, lv_obj_t *parent)
 
 static void build_lut_fine_layer(zvp_ui_t *ui, lv_obj_t *parent)
 {
-    /* 右侧预览区底部浮块：悬浮于原厂 52px 底部黑条上方 8px (246, 378, 358x42 -> x=246..604)，10格×34px + 9×2px */
+    /* 右侧预览区底部浮块：悬浮于原厂 52px 底部黑条上方 8px (228, 378, 394x42 -> x=228..622)，11格×34px + 10×2px */
     ui->lut_fine_layer = lv_obj_create(parent);
     lv_obj_remove_style_all(ui->lut_fine_layer);
-    lv_obj_set_pos(ui->lut_fine_layer, 246, 378);
-    lv_obj_set_size(ui->lut_fine_layer, 358, 42);
+    lv_obj_set_pos(ui->lut_fine_layer, 228, 378);
+    lv_obj_set_size(ui->lut_fine_layer, 394, 42);
     lv_obj_set_style_bg_opa(ui->lut_fine_layer, LV_OPA_TRANSP, 0);
     lv_obj_set_flex_flow(ui->lut_fine_layer, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(ui->lut_fine_layer, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -3228,7 +3386,7 @@ static void build_lut_fine_layer(zvp_ui_t *ui, lv_obj_t *parent)
     lv_obj_clear_flag(ui->lut_fine_layer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui->lut_fine_layer, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 对应 tools/gen_zh_font.py 生成的 U+E000..U+E006, U+E008..U+E009 16x16 摄影图标 */
+    /* 对应 tools/gen_zh_font.py 生成的 U+E000..U+E006, U+E008..U+E00A 16x16 摄影图标 */
     static const char *const k_param_icons[ZVP_LUT_PARAM_COUNT] = {
         "\xee\x80\x80", /* 强度 */
         "\xee\x80\x81", /* 对比 */
@@ -3269,6 +3427,21 @@ static void build_lut_fine_layer(zvp_ui_t *ui, lv_obj_t *parent)
     make_label(ui->btn_lut_fine_reset, "\xee\x80\x87", &zvp_font_lut_icons, ZVP_COLOR_WHITE);
     lv_obj_t *lbl_rst = make_label(ui->btn_lut_fine_reset, ZVP_TR("重置", "Rst", "Gốc"), &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_label_set_long_mode(lbl_rst, LV_LABEL_LONG_CLIP);
+
+    ui->btn_lut_fine_fav = lv_button_create(ui->lut_fine_layer);
+    lv_obj_set_size(ui->btn_lut_fine_fav, 34, 42);
+    style_fine_tile(ui->btn_lut_fine_fav);
+    lv_obj_set_style_bg_color(ui->btn_lut_fine_fav, ZVP_COLOR_WHITE, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(ui->btn_lut_fine_fav, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_set_style_pad_hor(ui->btn_lut_fine_fav, 0, 0);
+    lv_obj_set_style_pad_ver(ui->btn_lut_fine_fav, 2, 0);
+    lv_obj_set_flex_flow(ui->btn_lut_fine_fav, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(ui->btn_lut_fine_fav, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(ui->btn_lut_fine_fav, -3, 0);
+    lv_obj_add_event_cb(ui->btn_lut_fine_fav, on_lut_fine_fav_clicked, LV_EVENT_CLICKED, NULL);
+    ui->lbl_lut_fine_fav_ico = make_label(ui->btn_lut_fine_fav, "\xee\x80\x8a", &zvp_font_lut_icons, ZVP_COLOR_WHITE);
+    ui->lbl_lut_fine_fav_txt = make_label(ui->btn_lut_fine_fav, ZVP_TR("收藏", "Fav", "Lưu"), &zvp_font_zh18, ZVP_COLOR_WHITE);
+    lv_label_set_long_mode(ui->lbl_lut_fine_fav_txt, LV_LABEL_LONG_CLIP);
 
     lv_obj_add_flag(ui->lut_fine_layer, LV_OBJ_FLAG_HIDDEN);
 
@@ -3757,7 +3930,11 @@ void zvp_ui_switch_page(zvp_ui_t *ui, zvp_ui_page_t page)
             zvp_runtime_t *rt = zvp_runtime_get();
             if (rt) {
                 if (rt->lut.active_sel > 0u && rt->lut.active_sel < rt->lut.num_slots) {
-                    ui->lut_cat = lut_slot_category(&rt->lut, rt->lut.active_sel);
+                    if (!(ui->lut_cat == ZVP_LUT_CAT_FAV && zvp_lut_is_favorite(&rt->lut, rt->lut.active_sel))) {
+                        ui->lut_cat = lut_slot_category(&rt->lut, rt->lut.active_sel);
+                    }
+                } else if (ui->lut_cat == ZVP_LUT_CAT_FAV && zvp_lut_favorite_count(&rt->lut) == 0u) {
+                    ui->lut_cat = ZVP_LUT_CAT_SONY;
                 }
                 lut_rebuild_visible_rows(ui, &rt->lut);
             }
@@ -3814,14 +3991,15 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
 
     lv_obj_t *cur = ui->focused_obj;
 
-    /* 0. 焦点位于单行 1x(PARAM_COUNT+1) 全透明三级微调条 (←/→切项, ↑/↓/拨轮直接调值, OK保存/重置) */
+    /* 0. 焦点位于单行 1x(PARAM_COUNT+2) 全透明三级微调条 (←/→切项, ↑/↓/拨轮直接调值, OK保存/重置/收藏) */
     if (ui->active_page == ZVP_PAGE_LUT && rt->lut.active_sel > 0u) {
-        enum { k_fine_tiles = ZVP_LUT_PARAM_COUNT + 1 };
+        enum { k_fine_tiles = ZVP_LUT_PARAM_COUNT + 2 };
         lv_obj_t *fine_row[k_fine_tiles];
         for (int k = 0; k < (int)ZVP_LUT_PARAM_COUNT; k++) {
             fine_row[k] = ui->lut_param_btns[k];
         }
         fine_row[ZVP_LUT_PARAM_COUNT] = ui->btn_lut_fine_reset;
+        fine_row[ZVP_LUT_PARAM_COUNT + 1] = ui->btn_lut_fine_fav;
         int fidx = -1;
         for (int k = 0; k < k_fine_tiles; k++) {
             if (cur == fine_row[k]) {
@@ -3869,6 +4047,8 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
             if (act_mask & ZVP_ACT_NAV_ENTER) {
                 if (fidx == (int)ZVP_LUT_PARAM_COUNT) {
                     trigger_lut_fine_reset(rt, "key_reset");
+                } else if (fidx == (int)ZVP_LUT_PARAM_COUNT + 1) {
+                    trigger_lut_favorite_toggle(rt, rt->lut.active_sel, "key_fav");
                 } else {
                     (void)zvp_lut_flush_pending_cfg(&rt->lut);
                     rt->lut_cfg_dirty_ms = 0u;
@@ -3982,7 +4162,7 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
                         trigger_lut_enter_sd_mode(rt, "key_sd_down");
                     } else if (ui->lut_sd_mode) {
                         if (vis > 0u) set_focus_obj(ui, ui->lut_row_btns[0]);
-                    } else if (vis > 0u) {
+                    } else if (vis > 0u && ui->lut_row_slots[0] != 0xFFu) {
                         int act_row = lut_find_row_for_slot(ui, rt->lut.active_sel);
                         if (act_row >= 0) {
                             set_focus_obj(ui, ui->lut_row_btns[act_row]);
@@ -3999,7 +4179,7 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
                         zvp_ui_sync_overlay(ui);
                     } else if (t == k_sd_idx) {
                         trigger_lut_enter_sd_mode(rt, "key_sd_enter");
-                    } else if (vis > 0u) {
+                    } else if (vis > 0u && ui->lut_row_slots[0] != 0xFFu) {
                         ui->lut_sd_mode = false;
                         zvp_ui_sync_overlay(ui);
                         int act_row = lut_find_row_for_slot(ui, rt->lut.active_sel);
@@ -4031,7 +4211,13 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
                     return true;
                 }
                 if (ui->lut_sd_mode) {
+                    if (!ui->lut_sd_mode && ui->lut_row_slots[r] == 0xFFu) {
                     if (act_mask & ZVP_ACT_NAV_UP) {
+                        set_focus_obj(ui, ui->lut_cat_btns[cat_idx]);
+                    }
+                    return true;
+                }
+                if (act_mask & ZVP_ACT_NAV_UP) {
                         if (r == 0u) set_focus_obj(ui, ui->btn_lut_sd);
                         else set_focus_obj(ui, ui->lut_row_btns[r - 1u]);
                     } else if (act_mask & ZVP_ACT_DIAL_PREV) {
@@ -4042,6 +4228,12 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
                         trigger_lut_sd_row_activate(rt, r, "key_sd_row");
                     }
                     zvp_ui_refresh(ui);
+                    return true;
+                }
+                if (!ui->lut_sd_mode && ui->lut_row_slots[r] == 0xFFu) {
+                    if (act_mask & ZVP_ACT_NAV_UP) {
+                        set_focus_obj(ui, ui->lut_cat_btns[cat_idx]);
+                    }
                     return true;
                 }
                 if (act_mask & ZVP_ACT_NAV_UP) {
@@ -4712,6 +4904,7 @@ void zvp_ui_refresh(zvp_ui_t *ui)
                 }
                 if (lbl_badge) lv_label_set_text(lbl_badge, badge_buf);
                 set_badge_checked(row, lbl_title, is_cur, NULL);
+                if (ui->lut_row_fav_icons[r]) lv_obj_add_flag(ui->lut_row_fav_icons[r], LV_OBJ_FLAG_HIDDEN);
                 if (lbl_badge) lv_obj_set_style_text_color(lbl_badge, is_cur ? ZVP_COLOR_BG_BLACK : ZVP_COLOR_TEXT_SUB, 0);
             }
         } else {
@@ -4727,7 +4920,22 @@ void zvp_ui_refresh(zvp_ui_t *ui)
 
             uint32_t slot = ui->lut_row_slots[r];
             lv_obj_t *lbl_title = lv_obj_get_child(row, 0);
+            lv_obj_t *lbl_fav = ui->lut_row_fav_icons[r];
             lv_obj_t *lbl_badge = ui->lut_row_badges[r];
+            if (slot == 0xFFu) {
+                if (lbl_title) {
+                    set_label_if_changed(lbl_title, ZVP_TR("暂无收藏", "No Favs", "Trống"));
+                    if (lv_label_get_long_mode(lbl_title) != LV_LABEL_LONG_CLIP) {
+                        lv_label_set_long_mode(lbl_title, LV_LABEL_LONG_CLIP);
+                    }
+                    lv_obj_set_style_text_color(lbl_title, ZVP_COLOR_TEXT_SUB, 0);
+                }
+                if (lbl_fav) lv_obj_add_flag(lbl_fav, LV_OBJ_FLAG_HIDDEN);
+                if (lbl_badge) set_label_if_changed(lbl_badge, "");
+                lv_obj_clear_state(row, LV_STATE_CHECKED);
+                continue;
+            }
+
             char row_buf[80];
             const char *name = (slot < nslots)
                                    ? (rt->lut.look_short_names[slot][0]
@@ -4743,12 +4951,21 @@ void zvp_ui_refresh(zvp_ui_t *ui)
             }
 
             bool is_active = (slot > 0u && slot == cur_sel);
+            bool is_fav = zvp_lut_is_favorite(&rt->lut, slot);
             if (lbl_title) {
                 lv_label_long_mode_t want_mode = (is_active || ui->focused_obj == row)
                                                      ? LV_LABEL_LONG_SCROLL
                                                      : LV_LABEL_LONG_CLIP;
                 if (lv_label_get_long_mode(lbl_title) != want_mode) {
                     lv_label_set_long_mode(lbl_title, want_mode);
+                }
+            }
+            if (lbl_fav) {
+                if (is_fav) {
+                    lv_obj_clear_flag(lbl_fav, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_set_style_text_color(lbl_fav, is_active ? ZVP_COLOR_BG_BLACK : ZVP_COLOR_WHITE, 0);
+                } else {
+                    lv_obj_add_flag(lbl_fav, LV_OBJ_FLAG_HIDDEN);
                 }
             }
             bool is_mod = zvp_lut_slot_is_modified(&rt->lut, slot);
@@ -4968,38 +5185,7 @@ void zvp_ui_refresh(zvp_ui_t *ui)
     sync_zoom_drop_popup(ui, rt);
 
     update_palette_pad_visual(ui, rt);
-    if (ui->pal_picker_win) {
-        uint32_t nslots = (rt->lut.num_slots > 0u && rt->lut.num_slots <= ZVP_LUT_NUM_SLOTS)
-                              ? rt->lut.num_slots
-                              : 1u;
-        uint32_t cur_sel = (rt->lut.active_sel < nslots) ? rt->lut.active_sel : 0u;
-        for (uint32_t i = 0u; i < ZVP_LUT_NUM_SLOTS; i++) {
-            lv_obj_t *pb = ui->pal_picker_btns[i];
-            if (!pb) continue;
-            if (i >= nslots) {
-                lv_obj_add_flag(pb, LV_OBJ_FLAG_HIDDEN);
-                continue;
-            }
-            lv_obj_clear_flag(pb, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_t *pl = lv_obj_get_child(pb, 0);
-            char pbuf[40];
-            if (i == 0u) {
-                snprintf(pbuf, sizeof(pbuf), "%s", ZVP_TR("原厂", "Stock", "Gốc"));
-            } else {
-                const char *sn = rt->lut.look_short_names[i][0]
-                                     ? rt->lut.look_short_names[i]
-                                     : zvp_lut_short_display_name(rt->lut.look_ids[i], rt->lut.look_names[i]);
-                snprintf(pbuf, sizeof(pbuf), "%s", sn);
-            }
-            if (pl) {
-                const char *cur_txt = lv_label_get_text(pl);
-                if (!cur_txt || strcmp(cur_txt, pbuf) != 0) {
-                    lv_label_set_text(pl, pbuf);
-                }
-            }
-            set_badge_checked(pb, pl, (i == cur_sel), NULL);
-        }
-    }
+    sync_pal_picker_list(ui, rt);
 
     if (rt->rec.phase == ZVP_REC_ARMED) {
         lv_obj_add_state(ui->btn_recovery, LV_STATE_CHECKED);

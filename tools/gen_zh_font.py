@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import math
 import os
 import unicodedata
 from PIL import Image, ImageDraw, ImageFont
@@ -189,8 +190,16 @@ def render_font_c(font_path: str, px_size: int, sym_name: str, out_path: str, cp
     print(f"生成 {out_path}: {len(ordered_cps)} 字形 (含 {len(extra_cps)} 非ASCII), 位图 {len(bitmap_bytes)} 字节")
 
 
+def _star_polygon(cx: float, cy: float, r_outer: float, r_inner: float) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for k in range(10):
+        ang = -math.pi / 2.0 + k * math.pi / 5.0
+        r = r_outer if (k % 2 == 0) else r_inner
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return pts
+
+
 def draw_lut_icon_16(idx: int) -> Image.Image:
-    import math
     img = Image.new("L", (64, 64), 0)
     d = ImageDraw.Draw(img)
     if idx == 0:
@@ -249,6 +258,9 @@ def draw_lut_icon_16(idx: int) -> Image.Image:
         d.ellipse((21, 21, 43, 43), fill=255)
         for ang_start in (15, 105, 195, 285):
             d.arc((9, 9, 55, 55), start=ang_start, end=ang_start + 60, fill=255, width=5)
+    elif idx == 10:
+        # 收藏：U+E00A 实心正五角星 (16x16)
+        d.polygon(_star_polygon(32.0, 34.0, 25.0, 10.5), fill=255)
     return img.resize((16, 16), Image.Resampling.LANCZOS)
 
 
@@ -267,13 +279,16 @@ def draw_lut_top_icon_20(idx: int) -> Image.Image:
             d.line([(kx, 17), (kx, 26)], fill=255, width=4)
         d.rectangle((36, 33, 44, 49), fill=255)
         d.polygon([(26, 46), (54, 46), (40, 62)], fill=255)
+    elif idx == 2:
+        # U+E00A 收藏夹：实心正五角星 (20x20)
+        d.polygon(_star_polygon(40.0, 42.0, 29.0, 12.2), fill=255)
     return img.resize((20, 20), Image.Resampling.LANCZOS)
 
 
 def append_lut_icons_c(out_path: str) -> None:
     bitmap_bytes: list[int] = []
     glyph_entries: list[tuple[int, int]] = []
-    for idx in range(10):
+    for idx in range(11):
         img = draw_lut_icon_16(idx)
         px = img.tobytes()
         nibbles = [min(15, (b + 8) // 17) for b in px]
@@ -285,7 +300,7 @@ def append_lut_icons_c(out_path: str) -> None:
 
     top_bitmap: list[int] = []
     top_entries: list[tuple[int, int]] = []
-    for idx in range(2):
+    for idx in range(3):
         img = draw_lut_top_icon_20(idx)
         px = img.tobytes()
         nibbles = [min(15, (b + 8) // 17) for b in px]
@@ -296,7 +311,7 @@ def append_lut_icons_c(out_path: str) -> None:
         top_bitmap.extend(packed)
 
     with open(out_path, "a", encoding="utf-8", newline="\n") as f:
-        f.write("\n/* 内嵌 10 个 16x16 4bpp 抗锯齿 LUT 摄影微调图标 (U+E000..U+E009) */\n")
+        f.write("\n/* 内嵌 11 个 16x16 4bpp 抗锯齿 LUT 摄影微调图标 (U+E000..U+E00A) */\n")
         f.write("static LV_ATTRIBUTE_LARGE_CONST const uint8_t lut_icon_bitmap[] = {\n")
         for i in range(0, len(bitmap_bytes), 16):
             chunk = ", ".join(f"0x{b:02x}" for b in bitmap_bytes[i:i + 16])
@@ -311,7 +326,7 @@ def append_lut_icons_c(out_path: str) -> None:
         f.write("};\n\n")
         f.write("static const lv_font_fmt_txt_cmap_t lut_icon_cmaps[] = {\n")
         f.write("    {\n")
-        f.write("        .range_start = 0xE000, .range_length = 10, .glyph_id_start = 1,\n")
+        f.write("        .range_start = 0xE000, .range_length = 11, .glyph_id_start = 1,\n")
         f.write("        .unicode_list = NULL, .glyph_id_ofs_list = NULL, .list_length = 0,\n")
         f.write("        .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY\n")
         f.write("    },\n")
@@ -339,7 +354,7 @@ def append_lut_icons_c(out_path: str) -> None:
         f.write("    .fallback = NULL,\n")
         f.write("};\n")
 
-        f.write("\n/* 内嵌 2 个 20x20 4bpp 抗锯齿 LUT 顶栏图标 (U+E008=关闭, U+E009=SD卡导入) */\n")
+        f.write("\n/* 内嵌 3 个 20x20 4bpp 抗锯齿 LUT 顶栏图标 (U+E008=关闭, U+E009=SD卡导入, U+E00A=收藏夹) */\n")
         f.write("static LV_ATTRIBUTE_LARGE_CONST const uint8_t lut_top_icon_bitmap[] = {\n")
         for i in range(0, len(top_bitmap), 16):
             chunk = ", ".join(f"0x{b:02x}" for b in top_bitmap[i:i + 16])
@@ -354,7 +369,7 @@ def append_lut_icons_c(out_path: str) -> None:
         f.write("};\n\n")
         f.write("static const lv_font_fmt_txt_cmap_t lut_top_icon_cmaps[] = {\n")
         f.write("    {\n")
-        f.write("        .range_start = 0xE008, .range_length = 2, .glyph_id_start = 1,\n")
+        f.write("        .range_start = 0xE008, .range_length = 3, .glyph_id_start = 1,\n")
         f.write("        .unicode_list = NULL, .glyph_id_ofs_list = NULL, .list_length = 0,\n")
         f.write("        .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY\n")
         f.write("    },\n")

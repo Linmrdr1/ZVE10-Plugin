@@ -133,14 +133,15 @@ typedef enum {
 } zvp_ui_page_t;
 
 typedef enum {
-    ZVP_LUT_CAT_SONY = 0,
-    ZVP_LUT_CAT_FUJI = 1,
-    ZVP_LUT_CAT_HASSEL = 2,
-    ZVP_LUT_CAT_RICOH = 3,
-    ZVP_LUT_CAT_LUMIX = 4,
-    ZVP_LUT_CAT_ARRI = 5,
-    ZVP_LUT_CAT_OTHER = 6,
-    ZVP_LUT_CAT_COUNT = 7
+    ZVP_LUT_CAT_FAV = 0,
+    ZVP_LUT_CAT_SONY = 1,
+    ZVP_LUT_CAT_FUJI = 2,
+    ZVP_LUT_CAT_HASSEL = 3,
+    ZVP_LUT_CAT_RICOH = 4,
+    ZVP_LUT_CAT_LUMIX = 5,
+    ZVP_LUT_CAT_ARRI = 6,
+    ZVP_LUT_CAT_OTHER = 7,
+    ZVP_LUT_CAT_COUNT = 8
 } zvp_lut_cat_e;
 
 typedef struct zvp_ui {
@@ -300,6 +301,8 @@ typedef struct zvp_ui {
     lv_obj_t *pal_dot;
     lv_obj_t *pal_picker_win;
     lv_obj_t *pal_picker_btns[ZVP_LUT_NUM_SLOTS];
+    uint8_t   pal_picker_slots[ZVP_LUT_NUM_SLOTS];
+    uint8_t   pal_picker_count;
     bool      pal_picker_open;
     bool      pal_vis_valid;
     uint8_t   pal_vis_mode;
@@ -331,7 +334,10 @@ typedef struct zvp_ui {
     uint8_t   lut_row_slots[ZVP_LUT_NUM_SLOTS];
     lv_obj_t *lut_list;
     lv_obj_t *lut_row_btns[ZVP_LUT_NUM_SLOTS];
+    lv_obj_t *lut_row_fav_icons[ZVP_LUT_NUM_SLOTS];
     lv_obj_t *lut_row_badges[ZVP_LUT_NUM_SLOTS];
+    uint32_t  lut_row_long_skip_idx;
+    bool      lut_row_long_skip_valid;
 
     bool              lut_sd_mode;
     uint8_t           lut_sd_count;
@@ -342,6 +348,9 @@ typedef struct zvp_ui {
     zvp_lut_param_t lut_fine_param;
     lv_obj_t       *lut_fine_layer;
     lv_obj_t       *btn_lut_fine_reset;
+    lv_obj_t       *btn_lut_fine_fav;
+    lv_obj_t       *lbl_lut_fine_fav_ico;
+    lv_obj_t       *lbl_lut_fine_fav_txt;
     lv_obj_t       *lut_param_btns[ZVP_LUT_PARAM_COUNT];
     lv_obj_t       *lut_param_vals[ZVP_LUT_PARAM_COUNT];
     lv_obj_t       *lut_vslider_layer;

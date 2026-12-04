@@ -29,7 +29,8 @@ extern "C" {
 #define ZVP_LUT_BUNDLE_MAX_BYTES  (ZVP_LUT_BUNDLE_HEADER + ZVP_LUT_VISIBLE_LOOKS * ZVP_LUT_BUNDLE_ENTRY + 4u)
 
 #define ZVP_LUT_CFG_MAGIC         0x5A504346u /* "ZPCF" */
-#define ZVP_LUT_CFG_VERSION       3u
+#define ZVP_LUT_CFG_VERSION       4u
+#define ZVP_LUT_CFG_VERSION_V3    3u
 #define ZVP_LUT_STRENGTH_MIN      1u          /* 10% */
 #define ZVP_LUT_STRENGTH_DEFAULT  10u         /* 100% */
 #define ZVP_LUT_STRENGTH_MAX      20u         /* 200% */
@@ -110,6 +111,17 @@ typedef struct zvp_lut_cfg_disk_v2 {
     uint32_t           crc32;
 } zvp_lut_cfg_disk_v2_t;
 
+typedef struct zvp_lut_cfg_disk_v3 {
+    uint32_t           magic;
+    uint32_t           version;
+    char               selected_id[ZVP_LUT_ID_BYTES];
+    zvp_lut_cfg_look_t looks[ZVP_LUT_VISIBLE_LOOKS];
+    int8_t             sharpness[ZVP_LUT_VISIBLE_LOOKS];
+    uint8_t            grain[ZVP_LUT_VISIBLE_LOOKS];
+    uint8_t            soft[ZVP_LUT_VISIBLE_LOOKS];
+    uint32_t           crc32;
+} zvp_lut_cfg_disk_v3_t;
+
 typedef struct zvp_lut_cfg_disk {
     uint32_t           magic;
     uint32_t           version;
@@ -118,6 +130,9 @@ typedef struct zvp_lut_cfg_disk {
     int8_t             sharpness[ZVP_LUT_VISIBLE_LOOKS];
     uint8_t            grain[ZVP_LUT_VISIBLE_LOOKS];
     uint8_t            soft[ZVP_LUT_VISIBLE_LOOKS];
+    char               favorite_ids[ZVP_LUT_VISIBLE_LOOKS][ZVP_LUT_ID_BYTES];
+    uint8_t            favorite_count;
+    uint8_t            fav_reserved[3];
     uint32_t           crc32;
 } zvp_lut_cfg_disk_t;
 
@@ -197,6 +212,9 @@ typedef struct zvp_lut_ctx {
     uint8_t          soft[ZVP_LUT_NUM_SLOTS];
     uint8_t          applied_grain;
     uint8_t          applied_soft;
+    bool             favorite[ZVP_LUT_NUM_SLOTS];
+    char             favorite_ids[ZVP_LUT_VISIBLE_LOOKS][ZVP_LUT_ID_BYTES];
+    uint8_t          favorite_count;
 
     int      last_hook_rc;
     int      last_apply_rc;
@@ -247,6 +265,9 @@ int  zvp_lut_toggle_enable(zvp_lut_ctx_t *ctx, uint32_t *io_last_nonzero_sel, bo
 int  zvp_lut_force_refresh(zvp_lut_ctx_t *ctx);
 int  zvp_lut_reset_current_adjust(zvp_lut_ctx_t *ctx, bool persist_cfg);
 bool zvp_lut_slot_is_modified(const zvp_lut_ctx_t *ctx, uint32_t sel);
+bool zvp_lut_is_favorite(const zvp_lut_ctx_t *ctx, uint32_t slot);
+uint32_t zvp_lut_favorite_count(const zvp_lut_ctx_t *ctx);
+int  zvp_lut_toggle_favorite(zvp_lut_ctx_t *ctx, uint32_t slot, bool *out_fav);
 int  zvp_lut_begin_fine_tune(zvp_lut_ctx_t *ctx, uint32_t sel);
 int  zvp_lut_get_param_bounds(const zvp_lut_ctx_t *ctx,
                               zvp_lut_param_t param,
