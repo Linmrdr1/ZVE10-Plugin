@@ -440,6 +440,10 @@ typedef struct zvp_runtime {
     uint64_t pal_prefs_dirty_ms;
     uint32_t lut_last_nonzero_sel;
     uint64_t lut_cfg_dirty_ms;
+    bool     lut_resume_pending;
+    uint8_t  lut_resume_retry_left;
+    uint64_t last_lut_probe_ms;
+    uint64_t last_lut_restore_ms;
     bool shutter_sound_enabled;
     bool mini_widget_enabled;
     bool native_menu_touch_enabled;

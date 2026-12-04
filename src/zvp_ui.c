@@ -858,8 +858,8 @@ static void on_lut_row_clicked(lv_event_t *e)
     uint32_t sel = rt->ui.lut_row_slots[row_idx];
     if (sel == 0u || sel >= rt->lut.num_slots) return;
     set_focus_obj(&rt->ui, rt->ui.lut_row_btns[row_idx]);
-    if (rt->lut.active_sel == sel) {
-        /* 已高亮当前 LUT 时再点，直接聚焦到右下微调第一项 */
+    if (rt->lut.active_sel == sel && rt->lut.hook_installed && rt->lut.last_apply_rc == 0) {
+        /* 已高亮当前 LUT 且内核正常时再点，直接聚焦到右下微调第一项 */
         if ((uint32_t)rt->ui.lut_fine_param >= ZVP_LUT_PARAM_COUNT) {
             rt->ui.lut_fine_param = ZVP_LUT_PARAM_STRENGTH;
         }

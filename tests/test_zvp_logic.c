@@ -12,6 +12,7 @@
 #include "zvp_palette.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1626,7 +1627,7 @@ static size_t   g_mock_lut_sd_disk_len = 0u;
 static uint8_t  g_mock_lut_cfg_disk[4096];
 static size_t   g_mock_lut_cfg_disk_len = 0u;
 
-static void reset_mock_lut_hw_and_disk(void)
+static void reset_mock_lut_rtos_mem_only(void)
 {
     memset(g_mock_cap_vt_raw, 0, sizeof(g_mock_cap_vt_raw));
     memset(g_mock_live_vt_raw, 0, sizeof(g_mock_live_vt_raw));
@@ -1641,12 +1642,17 @@ static void reset_mock_lut_hw_and_disk(void)
     memcpy(g_mock_ec_dir, g_zvp_stock_ec_dir_orig, sizeof(g_mock_ec_dir));
     memset(&g_mock_color_shm, 0, sizeof(g_mock_color_shm));
     memset(g_mock_color_code, 0, sizeof(g_mock_color_code));
+    g_mock_lut_yap_grain = 0u;
+}
+
+static void reset_mock_lut_hw_and_disk(void)
+{
+    reset_mock_lut_rtos_mem_only();
 
     g_mock_lut_phys_writes = 0;
     g_mock_lut_force_shm_err = 0;
     g_mock_lut_refresh_calls = 0;
     g_mock_lut_last_sharp = 0;
-    g_mock_lut_yap_grain = 0u;
     g_mock_lut_dcv_mode  = 0u;
     g_mock_lut_yap_calls = 0;
     g_mock_lut_dcv_calls = 0;
@@ -2096,6 +2102,47 @@ static void test_lut_core_and_bundle(void)
     assert(strcmp(zvp_lut_short_display_name("leica-m8", "Leica_M8"), "M8") == 0);
     assert(strcmp(zvp_lut_short_display_name("custom-new-id", "ClassicChrome"), "CC") == 0);
     assert(strcmp(zvp_lut_short_display_name("custom-2383", "Kodak2383"), "Kodak2383") == 0);
+
+    /* 8h. 息屏/休眠唤醒与半复位自愈检测 (VTable/Code/SHM 清零 + 残留 EC_Dir + YAP 颗粒重刷 + 外部冲突拦截) */
+    ctx.grain[21] = 2u;
+    assert(zvp_lut_force_refresh(&ctx) == 0);
+    assert(g_mock_lut_yap_grain == 2u);
+    bool intact = false;
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && intact);
+
+    /* 模拟 STR/息屏唤醒导致 RTOS 重加载：VTable、Code、SHM 与 YAP 全部回退 */
+    reset_mock_lut_rtos_mem_only();
+    assert(g_mock_lut_yap_grain == 0u);
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && !intact);
+    assert(!ctx.hook_installed);
+    int prev_ref = g_mock_lut_refresh_calls;
+    assert(zvp_lut_force_refresh(&ctx) == 0);
+    assert(ctx.hook_installed && g_mock_color_shm.magic == ZVP_COLOR_MAGIC);
+    assert(g_mock_color_shm.mode == ZVP_COLOR_MODE_ACTIVE && g_mock_color_shm.generation == 1u);
+    assert(g_mock_lut_yap_grain == 2u);
+    assert(g_mock_lut_refresh_calls == prev_ref + 1);
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && intact);
+
+    /* 模拟半复位 1：VTable 仍在 Hook，但 SHM 被清零 */
+    memset(&g_mock_color_shm, 0, sizeof(g_mock_color_shm));
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && !intact);
+    assert(zvp_lut_force_refresh(&ctx) == 0);
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && intact);
+
+    /* 模拟半复位 2：VTable 退回原厂，但 EC_Dir 仍残留我方 SHM 重定向指针 */
+    reset_mock_lut_rtos_mem_only();
+    g_mock_ec_dir[0] = ZVP_COLOR_SHM_VMA + 0x888u;
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && !intact);
+    assert(zvp_lut_force_refresh(&ctx) == 0);
+    assert(g_mock_ec_dir[0] == g_zvp_stock_ec_dir_orig[0]);
+    assert(zvp_lut_probe_kernel_intact(&ctx, &intact) == 0 && intact);
+
+    /* 模拟第三方冲突：VTable B[1] 被未知外部地址占用时应继续安全拒绝 */
+    g_mock_live_vt_raw[1] = 0x12345678u;
+    assert(zvp_lut_ensure_kernel_ready(&ctx) == -EBUSY);
+    reset_mock_lut_rtos_mem_only();
+    ctx.grain[21] = 0u;
+    assert(zvp_lut_select_slot(&ctx, 0u, true, true) == 0);
 }
 
 #include "zvp_menu_touch.h"

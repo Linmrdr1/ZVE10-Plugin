@@ -1902,6 +1902,7 @@ static int lut_plat_apply_yap_grain(uint8_t level)
         { 0x17au, acmpp,       sizeof(acmpp)       },
     };
 
+    bool wrote_any = false;
     for (size_t i = 0u; i < sizeof(ops) / sizeof(ops[0]); i++) {
         if (memcmp(cur + ops[i].off, ops[i].ptr, ops[i].len) != 0) {
             rc = yap_write_region_verify(ops[i].off, ops[i].ptr, ops[i].len);
@@ -1910,10 +1911,13 @@ static int lut_plat_apply_yap_grain(uint8_t level)
                 pthread_mutex_unlock(&s_yap_lock);
                 return rc;
             }
+            wrote_any = true;
         }
     }
 
-    zvp_logf("[lut] YAP grain level=%u 已生效", (unsigned)level);
+    if (wrote_any) {
+        zvp_logf("[lut] YAP grain level=%u 已生效", (unsigned)level);
+    }
     pthread_mutex_unlock(&s_yap_lock);
     return 0;
 }

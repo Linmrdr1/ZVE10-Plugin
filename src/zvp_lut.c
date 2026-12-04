@@ -1165,6 +1165,89 @@ int zvp_lut_load_bundle_and_cfg(zvp_lut_ctx_t *ctx)
     return 0;
 }
 
+static int restore_stock_vtable_slots(const zvp_lut_ctx_t *ctx)
+{
+    int rc = 0;
+    for (uint32_t i = 0u; i < ZVP_COLOR_CAP_ACTIVE_SLOTS; i++) {
+        int wrc = phys_write32_verify(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_cap_slot_vas[i]), g_zvp_stock_cap_orig_fn[i]);
+        if (rc == 0 && wrc != 0) rc = wrc;
+    }
+    for (uint32_t i = 0u; i < ZVP_COLOR_LIVE_ACTIVE_SLOTS; i++) {
+        int wrc = phys_write32_verify(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_live_slot_vas[i]), g_zvp_stock_live_slot_orig_fn[i]);
+        if (rc == 0 && wrc != 0) rc = wrc;
+    }
+    return rc;
+}
+
+static int restore_stock_ec_dir_slots(const zvp_lut_ctx_t *ctx)
+{
+    int rc = 0;
+    for (uint32_t i = 0u; i < ZVP_COLOR_EC_DIR_SLOTS; i++) {
+        int wrc = phys_write32_verify(ctx, ZVP_COLOR_VMA_TO_PA(ZVP_COLOR_EC_DIR_VA + i * 4u), g_zvp_stock_ec_dir_orig[i]);
+        if (rc == 0 && wrc != 0) rc = wrc;
+    }
+    return rc;
+}
+
+/* 快速抽检 VTable / Code / SHM 是否与当前激活预期一致（正常稳态仅少量物理读，零写入） */
+int zvp_lut_probe_kernel_intact(zvp_lut_ctx_t *ctx, bool *out_intact)
+{
+    if (out_intact) {
+        *out_intact = false;
+    }
+    if (!ctx || !ctx->initialized || !ctx->bundle_ready) {
+        return -EINVAL;
+    }
+    if (!ctx->ops.phys_read) {
+        return -ENOSYS;
+    }
+
+    zvp_color_header_t hdr;
+    int hrc = parse_and_validate_hook_header(ctx, &hdr);
+    if (hrc != 0) {
+        return hrc;
+    }
+
+    uint32_t cap0 = 0u;
+    uint32_t live0 = 0u;
+    uint32_t code_hdr[2] = { 0u, 0u };
+    uint32_t shm_hdr[5]  = { 0u, 0u, 0u, 0u, 0u };
+    int rc = phys_read32(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_cap_slot_vas[0]), &cap0);
+    if (rc == 0) rc = phys_read32(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_live_slot_vas[0]), &live0);
+    if (rc == 0) rc = ctx->ops.phys_read(ZVP_COLOR_CODE_PA, code_hdr, sizeof(code_hdr));
+    if (rc == 0) rc = ctx->ops.phys_read(ZVP_COLOR_SHM_PA, shm_hdr, sizeof(shm_hdr));
+    if (rc != 0) {
+        return rc;
+    }
+
+    bool vt_ok = (cap0 == hdr.cap_thunks[0]) &&
+                 (live0 == hdr.live_thunks[g_zvp_stock_live_slot_hook_idx[0]]);
+    bool code_ok = (code_hdr[0] == ZVP_COLOR_HDR_MAGIC) && (code_hdr[1] == ZVP_COLOR_PROTO_VER);
+    bool shm_ok  = (shm_hdr[0] == ZVP_COLOR_MAGIC) && (shm_hdr[1] == ZVP_COLOR_PROTO_VER);
+    bool active_expected = (ctx->active_sel > 0u) || ctx->pal_override_active;
+
+    if (!active_expected) {
+        if (ctx->hook_installed && (!vt_ok || !code_ok || !shm_ok)) {
+            ctx->hook_installed = false;
+        }
+        if (out_intact) {
+            *out_intact = true;
+        }
+        return 0;
+    }
+
+    bool active_ok = vt_ok && code_ok && shm_ok &&
+                     (shm_hdr[2] == ZVP_COLOR_MODE_ACTIVE) &&
+                     (shm_hdr[4] != 0u);
+    if (!active_ok) {
+        ctx->hook_installed = false;
+    }
+    if (out_intact) {
+        *out_intact = active_ok;
+    }
+    return 0;
+}
+
 int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)
 {
     if (!ctx || !ctx->initialized) {
@@ -1187,9 +1270,10 @@ int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)
         return hrc;
     }
 
-    /* 检查 VTable A (7槽) 与 VTable B (16槽) 是原厂还是已挂载状态 */
+    /* 检查 VTable A (7槽) 与 VTable B (16槽) 是原厂、已挂载还是第三方碰撞状态 */
     bool all_stock = true;
     bool all_hooked = true;
+    bool all_ours = true;
     for (uint32_t i = 0u; i < ZVP_COLOR_CAP_ACTIVE_SLOTS; i++) {
         uint32_t v = 0u;
         int rrc = phys_read32(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_cap_slot_vas[i]), &v);
@@ -1197,8 +1281,11 @@ int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)
             ctx->last_hook_rc = rrc;
             return rrc;
         }
-        if (v != g_zvp_stock_cap_orig_fn[i]) all_stock = false;
-        if (v != hdr.cap_thunks[i]) all_hooked = false;
+        bool is_stock = (v == g_zvp_stock_cap_orig_fn[i]);
+        bool is_hook  = (v == hdr.cap_thunks[i]);
+        if (!is_stock) all_stock = false;
+        if (!is_hook)  all_hooked = false;
+        if (!is_stock && !is_hook) all_ours = false;
     }
     for (uint32_t i = 0u; i < ZVP_COLOR_LIVE_ACTIVE_SLOTS; i++) {
         uint32_t v = 0u;
@@ -1208,33 +1295,47 @@ int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)
             return rrc;
         }
         uint8_t hi = g_zvp_stock_live_slot_hook_idx[i];
-        if (v != g_zvp_stock_live_slot_orig_fn[i]) all_stock = false;
-        if (v != hdr.live_thunks[hi]) all_hooked = false;
+        bool is_stock = (v == g_zvp_stock_live_slot_orig_fn[i]);
+        bool is_hook  = (v == hdr.live_thunks[hi]);
+        if (!is_stock) all_stock = false;
+        if (!is_hook)  all_hooked = false;
+        if (!is_stock && !is_hook) all_ours = false;
     }
 
-    if (all_hooked) {
-        uint32_t magic = 0u;
-        int mrc = phys_read32(ctx, ZVP_COLOR_SHM_PA + (uint32_t)offsetof(zvp_color_shm_t, magic), &magic);
-        if (mrc != 0) {
-            ctx->last_hook_rc = mrc;
-            return mrc;
-        }
-        if (magic != ZVP_COLOR_MAGIC) {
-            ctx->last_hook_rc = -EFAULT;
-            return -EFAULT;
-        }
-        ctx->hook_installed = true;
-        ctx->last_hook_rc = 0;
-        return 0;
-    }
-
-    if (!all_stock) {
+    if (!all_ours) {
         ctx->last_hook_rc = -EBUSY;
         snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s", ZVP_TR("VTable 状态冲突 · 已中止挂载", "VTable mismatch · Hook aborted", "Sai VTable · Đã dừng"));
         return -EBUSY;
     }
 
-    /* 校验 72 项 EC_Dir 均与原厂 av-cam.bin 一致 */
+    if (all_hooked) {
+        uint32_t code_hdr[2] = { 0u, 0u };
+        uint32_t shm_hdr[2]  = { 0u, 0u };
+        int mrc = ctx->ops.phys_read(ZVP_COLOR_CODE_PA, code_hdr, sizeof(code_hdr));
+        if (mrc == 0) mrc = ctx->ops.phys_read(ZVP_COLOR_SHM_PA, shm_hdr, sizeof(shm_hdr));
+        if (mrc != 0) {
+            ctx->last_hook_rc = mrc;
+            return mrc;
+        }
+        if (code_hdr[0] == ZVP_COLOR_HDR_MAGIC && code_hdr[1] == ZVP_COLOR_PROTO_VER &&
+            shm_hdr[0] == ZVP_COLOR_MAGIC && shm_hdr[1] == ZVP_COLOR_PROTO_VER) {
+            ctx->hook_installed = true;
+            ctx->last_hook_rc = 0;
+            return 0;
+        }
+        /* 若 VTable 仍指向我方 thunk 但 Code/SHM 被清零，先撤回 VTable 再完整重建 */
+    }
+
+    if (!all_stock) {
+        int rrc = restore_stock_vtable_slots(ctx);
+        if (rrc != 0) {
+            ctx->last_hook_rc = rrc;
+            return rrc;
+        }
+    }
+
+    /* 校验 72 项 EC_Dir：允许原厂值或我方 SHM 残留地址（恢复后重建），禁止未知第三方指针 */
+    bool need_ec_restore = false;
     for (uint32_t i = 0u; i < ZVP_COLOR_EC_DIR_SLOTS; i++) {
         uint32_t ec_v = 0u;
         int erc = phys_read32(ctx, ZVP_COLOR_VMA_TO_PA(ZVP_COLOR_EC_DIR_VA + i * 4u), &ec_v);
@@ -1243,9 +1344,20 @@ int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)
             return erc;
         }
         if (ec_v != g_zvp_stock_ec_dir_orig[i]) {
-            ctx->last_hook_rc = -EBUSY;
-            snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s", ZVP_TR("EC目录状态异常 · 已中止挂载", "EC dir mismatch · Hook aborted", "Sai thư mục EC · Đã dừng"));
-            return -EBUSY;
+            if (ec_v >= ZVP_COLOR_SHM_VMA && ec_v < (ZVP_COLOR_SHM_VMA + ZVP_COLOR_SHM_SIZE)) {
+                need_ec_restore = true;
+            } else {
+                ctx->last_hook_rc = -EBUSY;
+                snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s", ZVP_TR("EC目录状态异常 · 已中止挂载", "EC dir mismatch · Hook aborted", "Sai thư mục EC · Đã dừng"));
+                return -EBUSY;
+            }
+        }
+    }
+    if (need_ec_restore) {
+        int erc = restore_stock_ec_dir_slots(ctx);
+        if (erc != 0) {
+            ctx->last_hook_rc = erc;
+            return erc;
         }
     }
 
@@ -1303,6 +1415,8 @@ int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)
         }
     }
 
+    /* 内核重装通常意味着底层 RTOS 经历过启动或复位，此时物理 YAP 处于原厂 0 态 */
+    ctx->applied_grain = 0u;
     ctx->hook_installed = true;
     ctx->last_hook_rc = 0;
     return 0;
@@ -1433,6 +1547,10 @@ int zvp_lut_force_refresh(zvp_lut_ctx_t *ctx)
         if (rc != 0) {
             return rc;
         }
+        /* 若当前滤镜启用了胶片颗粒，强制校验物理 YAP（休眠/息屏唤醒时可能已随 RTOS 回退） */
+        if (ctx->grain[ctx->active_sel] > 0u) {
+            ctx->applied_grain = 0xFFu;
+        }
         rc = apply_kernel_selection(ctx, ctx->active_sel);
         if (rc != 0) {
             return rc;
@@ -1443,6 +1561,15 @@ int zvp_lut_force_refresh(zvp_lut_ctx_t *ctx)
     refresh_preview_if_needed(ctx, ctx->active_sel);
     snprintf(ctx->last_msg, sizeof(ctx->last_msg), ZVP_TR("刷新预览完成 rc=%d (style=%d)", "Preview updated rc=%d (style=%d)", "Đã xem thử %d (kiểu=%d)"),
              ctx->last_preview.rc, ctx->last_preview.style);
+    return ctx->last_preview.rc;
+}
+
+int zvp_lut_refresh_preview_only(zvp_lut_ctx_t *ctx)
+{
+    if (!ctx || !ctx->initialized || !ctx->bundle_ready || ctx->active_sel >= ctx->num_slots) {
+        return -EINVAL;
+    }
+    refresh_preview_if_needed(ctx, ctx->active_sel);
     return ctx->last_preview.rc;
 }
 
@@ -1835,19 +1962,9 @@ static int unhook_tables_if_installed(zvp_lut_ctx_t *ctx)
     if (!ctx || !ctx->hook_installed || !ctx->ops.phys_read || !ctx->ops.phys_write) {
         return 0;
     }
-    int rc = 0;
-    for (uint32_t i = 0u; i < ZVP_COLOR_CAP_ACTIVE_SLOTS; i++) {
-        int wrc = phys_write32_verify(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_cap_slot_vas[i]), g_zvp_stock_cap_orig_fn[i]);
-        if (rc == 0 && wrc != 0) rc = wrc;
-    }
-    for (uint32_t i = 0u; i < ZVP_COLOR_LIVE_ACTIVE_SLOTS; i++) {
-        int wrc = phys_write32_verify(ctx, ZVP_COLOR_VMA_TO_PA(g_zvp_stock_live_slot_vas[i]), g_zvp_stock_live_slot_orig_fn[i]);
-        if (rc == 0 && wrc != 0) rc = wrc;
-    }
-    for (uint32_t i = 0u; i < ZVP_COLOR_EC_DIR_SLOTS; i++) {
-        int wrc = phys_write32_verify(ctx, ZVP_COLOR_VMA_TO_PA(ZVP_COLOR_EC_DIR_VA + i * 4u), g_zvp_stock_ec_dir_orig[i]);
-        if (rc == 0 && wrc != 0) rc = wrc;
-    }
+    int rc = restore_stock_vtable_slots(ctx);
+    int erc = restore_stock_ec_dir_slots(ctx);
+    if (rc == 0 && erc != 0) rc = erc;
     (void)phys_write32_verify(ctx, ZVP_COLOR_SHM_PA + (uint32_t)offsetof(zvp_color_shm_t, magic), 0u);
     ctx->hook_installed = false;
     return rc;
@@ -2264,6 +2381,10 @@ int zvp_lut_apply_palette_override(zvp_lut_ctx_t *ctx,
     if (prc != 0) {
         return prc;
     }
+
+    uint8_t tg = (ctx->active_sel >= 1u && ctx->active_sel < ctx->num_slots) ? ctx->grain[ctx->active_sel] : 0u;
+    uint8_t ts = (ctx->active_sel >= 1u && ctx->active_sel < ctx->num_slots) ? ctx->soft[ctx->active_sel] : 0u;
+    (void)sync_hw_effects(ctx, tg, ts, false);
 
     ctx->pal_override_seq++;
     uint32_t pal_d = 0x50410000u ^ (ctx->bundle_digest * 2654435761u) ^ ctx->pal_override_seq;

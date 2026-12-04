@@ -467,6 +467,10 @@ static int zvp_runtime_full_reset_cb(void *user_data)
 
     /* 0. 先清零延迟防抖写入与 STR 重绑待处理状态，防止复位后定时回调重新落盘或重绑 */
     rt->lut_cfg_dirty_ms = 0u;
+    rt->lut_resume_pending = false;
+    rt->lut_resume_retry_left = 0u;
+    rt->last_lut_probe_ms = 0u;
+    rt->last_lut_restore_ms = 0u;
     rt->pal_prefs_dirty_ms = 0u;
     rt->sound_resume_armed = false;
     rt->sound_resume_urgent = false;
@@ -825,6 +829,9 @@ static void ensure_boot_evaluated_ui_thread(uint64_t now)
     zvp_lut_init(&g_rt.lut, &lops);
     int lut_boot_rc = zvp_lut_boot_activate(&g_rt.lut);
     g_rt.lut_last_nonzero_sel = (g_rt.lut.active_sel > 0u) ? g_rt.lut.active_sel : 1u;
+    if (g_rt.lut.active_sel > 0u && g_rt.lut.last_preview.rc != 0) {
+        g_rt.lut_resume_retry_left = 8u;
+    }
     zvp_logf("[lut] boot activate rc=%d slots=%u active_sel=%u hook=%d preview=%d",
              lut_boot_rc, (unsigned)g_rt.lut.num_slots,
              (unsigned)g_rt.lut.active_sel,
@@ -949,6 +956,7 @@ void zvp_runtime_handle_action_mask(uint32_t act_mask)
             g_rt.tp_head = g_rt.tp_tail;
         } else {
             (void)zvp_color_cal_sync_external_bright(&g_rt.color_cal, zvp_monotonic_ms());
+            g_rt.last_lut_probe_ms = 0u;
         }
         zvp_ui_set_visible(&g_rt.ui, g_rt.input.menu_visible);
     } else if (act_mask & ZVP_ACT_CLOSE_MENU) {
@@ -1044,16 +1052,129 @@ static void format_resume_reasons(uint32_t mask, char *buf, size_t cap)
     }
 }
 
+static void trigger_visual_resume(const char *reason)
+{
+    if (zvp_color_cal_verify_once(&g_rt.color_cal) > 0) {
+        zvp_logf("[cal] 休眠/息屏唤醒(%s)检测到重置，已重刷源模板 (#%u src=%u)",
+                 reason ? reason : "?",
+                 (unsigned)g_rt.color_cal.reapply_count,
+                 (unsigned)g_rt.color_cal.src_active_count);
+    }
+    if (g_rt.lut.active_sel > 0u || !zvp_palette_is_neutral(&g_rt.palette)) {
+        g_rt.lut_resume_pending = true;
+        g_rt.lut_resume_retry_left = 8u;
+        g_rt.last_lut_probe_ms = 0u;
+    }
+}
+
+static void process_lut_resume_and_watchdog(uint64_t now)
+{
+    if (!g_rt.plugin_active || g_rt.shutting_down ||
+        !g_rt.boot_evaluated || !g_rt.lut.bundle_ready) {
+        return;
+    }
+
+    bool lut_expected = (g_rt.lut.active_sel > 0u) || !zvp_palette_is_neutral(&g_rt.palette);
+    if (!lut_expected) {
+        g_rt.lut_resume_pending = false;
+        g_rt.lut_resume_retry_left = 0u;
+        if (g_rt.lut.hook_installed &&
+            (g_rt.last_lut_probe_ms == 0u || now < g_rt.last_lut_probe_ms ||
+             (now - g_rt.last_lut_probe_ms) >= 500u)) {
+            g_rt.last_lut_probe_ms = now;
+            bool intact = true;
+            (void)zvp_lut_probe_kernel_intact(&g_rt.lut, &intact);
+        }
+        return;
+    }
+
+    bool need_restore = g_rt.lut_resume_pending;
+    if (!need_restore &&
+        (g_rt.last_lut_probe_ms == 0u || now < g_rt.last_lut_probe_ms ||
+         (now - g_rt.last_lut_probe_ms) >= 500u)) {
+        g_rt.last_lut_probe_ms = now;
+        bool intact = true;
+        if (zvp_lut_probe_kernel_intact(&g_rt.lut, &intact) == 0 && !intact) {
+            need_restore = true;
+        }
+    }
+
+    if (need_restore) {
+        if (g_rt.last_lut_restore_ms != 0u && now >= g_rt.last_lut_restore_ms &&
+            (now - g_rt.last_lut_restore_ms) < 400u) {
+            return;
+        }
+        g_rt.last_lut_restore_ms = now;
+        bool was_resume_ev = g_rt.lut_resume_pending;
+
+        int rc = 0;
+        if (!zvp_palette_is_neutral(&g_rt.palette)) {
+            if (g_rt.lut.active_sel > 0u && g_rt.lut.active_sel < g_rt.lut.num_slots &&
+                g_rt.lut.grain[g_rt.lut.active_sel] > 0u) {
+                g_rt.lut.applied_grain = 0xFFu;
+            } else {
+                g_rt.lut.applied_grain = 0u;
+            }
+            rc = zvp_runtime_sync_palette(now, true);
+        } else {
+            rc = zvp_lut_force_refresh(&g_rt.lut);
+        }
+
+        bool kernel_ok = g_rt.lut.hook_installed && (g_rt.lut.last_apply_rc == 0);
+        if (kernel_ok) {
+            g_rt.lut_resume_pending = false;
+            if (g_rt.lut.last_preview.rc == 0) {
+                g_rt.lut_resume_retry_left = 0u;
+            } else if (g_rt.lut_resume_retry_left == 0u) {
+                g_rt.lut_resume_retry_left = 8u;
+            }
+            zvp_logf("[lut] %s自愈恢复 slot=%u (%s) pal=%d hook=%d preview=%d",
+                     was_resume_ev ? "唤醒" : "巡检",
+                     (unsigned)g_rt.lut.active_sel,
+                     g_rt.lut.look_names[g_rt.lut.active_sel],
+                     !zvp_palette_is_neutral(&g_rt.palette) ? 1 : 0,
+                     g_rt.lut.hook_installed ? 1 : 0,
+                     g_rt.lut.last_preview.rc);
+        } else {
+            static uint64_t s_last_lut_rst_err_ms = 0u;
+            if (s_last_lut_rst_err_ms == 0u || now < s_last_lut_rst_err_ms ||
+                (now - s_last_lut_rst_err_ms) >= 2000u) {
+                s_last_lut_rst_err_ms = now;
+                zvp_logf("[lut] %s恢复失败 slot=%u rc=%d apply=%d hook_rc=%d",
+                         was_resume_ev ? "唤醒" : "巡检",
+                         (unsigned)g_rt.lut.active_sel, rc,
+                         g_rt.lut.last_apply_rc, g_rt.lut.last_hook_rc);
+            }
+            if (g_rt.lut_resume_retry_left > 0u) {
+                g_rt.lut_resume_retry_left--;
+                if (g_rt.lut_resume_retry_left == 0u) {
+                    g_rt.lut_resume_pending = false;
+                }
+            } else {
+                g_rt.lut_resume_pending = false;
+            }
+        }
+        return;
+    }
+
+    if (g_rt.lut_resume_retry_left > 0u &&
+        (g_rt.last_lut_restore_ms == 0u || now < g_rt.last_lut_restore_ms ||
+         (now - g_rt.last_lut_restore_ms) >= 400u)) {
+        g_rt.last_lut_restore_ms = now;
+        if (zvp_lut_refresh_preview_only(&g_rt.lut) == 0) {
+            g_rt.lut_resume_retry_left = 0u;
+        } else {
+            g_rt.lut_resume_retry_left--;
+        }
+    }
+}
+
 static void process_sound_resume_if_needed(uint64_t now)
 {
     uint32_t pwr_seq = __atomic_load_n(&g_rt.power_resume_seq, __ATOMIC_ACQUIRE);
     if (pwr_seq != g_rt.handled_power_resume_seq) {
         g_rt.handled_power_resume_seq = pwr_seq;
-        if (zvp_color_cal_verify_once(&g_rt.color_cal) > 0) {
-            zvp_logf("[cal] 休眠唤醒后检测到重置，已重刷源模板 (#%u src=%u)",
-                     (unsigned)g_rt.color_cal.reapply_count,
-                     (unsigned)g_rt.color_cal.src_active_count);
-        }
+        trigger_visual_resume("power_key");
         if (g_rt.shutter_sound_enabled || g_rt.sound.prepared) {
             uint64_t pwr_ms = __atomic_load_n(&g_rt.power_resume_ms, __ATOMIC_ACQUIRE);
             uint64_t base = (pwr_ms > now) ? pwr_ms : now;
@@ -1083,17 +1204,23 @@ static void process_sound_resume_if_needed(uint64_t now)
             if (g_rt.has_wall_mono_diff && g_rt.wall_mono_is_boottime == is_boot) {
                 int64_t delta = diff_ms - g_rt.last_wall_mono_diff_ms;
                 if (delta < 0) delta = -delta;
-                if ((delta > 3000LL || gap > 5000u) &&
-                    (g_rt.shutter_sound_enabled || g_rt.sound.prepared)) {
-                    uint32_t rbit = (delta > 3000LL) ? (is_boot ? 0x10u : 0x20u) : 0x40u;
-                    arm_sound_resume(now + 1200u, rbit, false);
+                if (delta > 1500LL || gap > 3000u) {
+                    const char *rtag = (delta > 1500LL) ? (is_boot ? "boottime" : "wall_clk") : "ui_gap";
+                    trigger_visual_resume(rtag);
+                    if (g_rt.shutter_sound_enabled || g_rt.sound.prepared) {
+                        uint32_t rbit = (delta > 1500LL) ? (is_boot ? 0x10u : 0x20u) : 0x40u;
+                        arm_sound_resume(now + 1200u, rbit, false);
+                    }
                 }
             }
             g_rt.last_wall_mono_diff_ms = diff_ms;
             g_rt.wall_mono_is_boottime = is_boot;
             g_rt.has_wall_mono_diff = true;
-        } else if (gap > 5000u && (g_rt.shutter_sound_enabled || g_rt.sound.prepared)) {
-            arm_sound_resume(now + 1200u, 0x40u, false);
+        } else if (gap > 3000u) {
+            trigger_visual_resume("ui_gap");
+            if (g_rt.shutter_sound_enabled || g_rt.sound.prepared) {
+                arm_sound_resume(now + 1200u, 0x40u, false);
+            }
         }
 
         if (g_rt.shutter_sound_enabled && g_rt.sound.prepared) {
@@ -1142,8 +1269,9 @@ static void runtime_on_animate_at(uint64_t now)
         return;
     }
 
-    /* 0. 处理电源开关/暖启动唤醒后自定义快门音热重载 */
+    /* 0. 处理电源开关/息屏唤醒后的视觉管道恢复与自定义快门音热重载 */
     process_sound_resume_if_needed(now);
+    process_lut_resume_and_watchdog(now);
 
     /* 排空静态拍照管线只读测绘探针日志 */
     zvp_capture_probe_drain_logs();
