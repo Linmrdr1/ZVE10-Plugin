@@ -10,7 +10,7 @@ Plugin bổ sung bảng chỉnh màu, điều khiển cảm ứng, khung bố c�
 - Trong **Bộ lọc**, chọn một trong ba gói cài sẵn (56 mẫu mặc định, 12 mẫu Fuji, 10 mẫu ARRI) hoặc nhập gói `.zplook` từ thư mục `/ZVP/` trên thẻ SD rồi giữ **Fn** để mở bảng chỉnh **Tông** hoặc **WB** (cân bằng trắng). Chọn mục **00 Gốc** trong danh sách để quay về màu gốc.
 - Trong **Tỷ lệ**, chọn khung bố cục như 9:16 hoặc 2.39:1 để căn hình trước khi chụp hay quay.
 - Trong **Màu**, cân chỉnh màn hình LCD. Hai nhãn thu gọn **BH** và **TP** trên thanh chỉnh là độ bão hòa và độ tương phản. Các điều chỉnh ở trang này chỉ tác động đến màn hình.
-- Trong **Lấy mẫu**, chọn chế độ lấy mẫu vượt mức 4.9K. Trang **Khung** có các chế độ Open Gate 3:2. Với tệp 16:9 chứa hình 3:2 nén ngang, đặt tỷ lệ hiển thị về 3:2 khi dựng.
+- Trong **Lấy mẫu**, chọn chế độ lấy mẫu vượt mức 4.9K (lưu ý: phát lại xem trước trên máy ảnh hiện chỉ hỗ trợ `8bit 420`, các chế độ `422` cần xem trên máy tính). Trang **Khung** có các chế độ Open Gate 3:2. Với tệp 16:9 chứa hình 3:2 nén ngang, đặt tỷ lệ hiển thị về 3:2 khi dựng.
 - Trong **Cần zoom**, gán chức năng riêng cho hai hướng W và T, chẳng hạn phóng đại lấy nét hoặc khóa AE.
 - Trong **Âm**, chọn hoặc nghe thử tiếng màn trập. Trong **Cài đặt**, có thể bật cảm ứng cho menu gốc và chọn cách mở plugin.
 

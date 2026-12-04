@@ -29,7 +29,7 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
 > This plugin is under active development. Released features have been verified on real camera hardware; other entries in the menu are placeholders for upcoming updates.
 
 - 🎨 **Film Color Filters & 2D Color Pad**: 78 card-free built-in presets (Default 56 / Fuji 12 / ARRI 10), 9-axis real-time tuning, and SD card hot-import; long-press `Fn` for a live 2D Color/Tone & WB Shift pad baked directly into SOOC shots.
-- 🎞️ **4.9K Oversampling & 3:2 Open Gate**: Unlocks 4.9K oversampling (1080p 10-bit / 4K) plus 5.1K/4.1K 3:2 Open Gate and full-FOV 2K modes in RAM without touching flash.
+- 🎞️ **4.9K Oversampling & 3:2 Open Gate**: Unlocks 4.9K oversampling (1080p 8-bit/10-bit 4:2:2 & 4K 8-bit 4:2:0; in-camera playback preview currently supports 8-bit 4:2:0 only, 4:2:2 requires PC playback) plus 5.1K/4.1K 3:2 Open Gate and full-FOV 2K modes in RAM without touching flash.
 - 👆 **Full Stock Menu, Fn & Playback Touch**: Adds native touch navigation to the Gen 1 ZV-E10, including menu paging, popup lists, and playback swipe, double-tap zoom, and drag panning.
 - 🖥️ **LCD-Only Display Calibration**: Tunes rear-LCD color (temperature, tint, curves, presets, and one-tap compare) without altering recorded JPG/RAW stills or video files.
 - 🔊 **Custom Shutter Sounds & Zoom Lever Remap**: Per-frame burst shutter sounds via built-in or SD card `.WAV` files, plus 11 custom shortcuts mapped independently to the W/T zoom lever.
@@ -105,7 +105,7 @@ The main menu currently contains **10 entries**, with **Super Burst (`超级连�
 | 1 | **Filter (`滤镜`)** | ✅ Ready | In-memory color pipeline: 56-look Default + 12-look Fuji + 10-look ARRI built-ins, 9-axis tuning, Palette/WB pad, SD `.zplook` hot-import |
 | 2 | **Shutter Sound (`快门音`)** | ✅ Ready | 2 built-in presets, SD WAV, per-frame burst trigger, and shooting mini widget |
 | 3 | **Aspect Ratio (`比例`)** | ✅ Ready | 12 framing ratio masks, adjustable opacity, and rule-of-thirds guides |
-| 4 | **Oversampling (`超采`)** | ✅ Ready | 4.9K oversampling modes: 1080p 10-bit `100M/150M/200M` and 4K 8-bit `150M` (RAM-only patch) |
+| 4 | **Oversampling (`超采`)** | ✅ Ready | 4.9K oversampling modes: 1080p `8-bit/10-bit 422 (100M/150M/200M)` and 4K `8-bit 420 (150M)` with popup selector, RAM-only patch (**in-camera playback preview currently supports 8-bit 4:2:0 only; 4:2:2 requires PC playback**) |
 | 5 | **Open Gate (`片门`)** | ✅ Ready | 3:2 Open Gate modes: `5.1K / 4.1K True 3:2` and full-FOV `1.00×` 2K `24p` / `25/30p` (RAM-only patch) |
 | 6 | **Color Cal (`校色`)** | ✅ Ready | 11-bit LCD-only display calibration (per-brightness tone curves, native brightness control, 8 axes, 5 presets, one-tap compare, `.data` source patching) |
 | 7 | **Zoom Lever (`拨杆`)** | ✅ Ready | 11 custom actions mapped independently to W/T zoom lever ends (stock playback zoom preserved) |
