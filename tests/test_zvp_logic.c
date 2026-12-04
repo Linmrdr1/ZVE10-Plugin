@@ -3590,9 +3590,51 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(ctx.last_written == 3u);
     assert(memcmp(g_mock_hires.site_buf[7], sites[7].patched, 4u) == 0);
 
+    /* 4.7 切到 4.9K 超采 1080p 8-bit 4:2:2 三档码率 (100M/150M/200M)，并验证与 10-bit 4:2:2 互切 */
+    static const uint8_t b8_site6[6]  = { 0x7Au, 0x33u, 0x02u, 0x00u, 0x05u, 0x07u };
+    static const uint8_t b8_site10[6] = { 0x00u, 0x02u, 0x01u, 0x03u, 0x05u, 0x07u };
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_150M) == 0);
+    assert(zvp_hires_is_enabled(&ctx));
+    assert(ctx.mode == ZVP_HIRES_MODE_49K_8B_150M);
+    assert(ctx.last_written == 2u); /* 仅位点 6 与 10 从 10-bit 4:2:2 切为 8-bit 4:2:2 */
+    assert(memcmp(g_mock_hires.site_buf[6], b8_site6, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[10], b8_site10, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[7], sites[7].patched, 4u) == 0);
+
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_100M) == 0);
+    assert(ctx.mode == ZVP_HIRES_MODE_49K_8B_100M);
+    assert(ctx.last_written == 3u);
+    assert(memcmp(g_mock_hires.site_buf[6], b8_site6, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[7], sites[7].stock, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[8], sites[8].stock, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[9], sites[9].stock, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[10], b8_site10, 6u) == 0);
+
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_200M) == 0);
+    assert(ctx.mode == ZVP_HIRES_MODE_49K_8B_200M);
+    assert(ctx.last_written == 3u);
+    assert(memcmp(g_mock_hires.site_buf[6], b8_site6, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[7], r200_7, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[8], r200_8, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[9], r200_9, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[10], b8_site10, 6u) == 0);
+
+    /* 8-bit 4:2:2 200M 直接切回 10-bit 4:2:2 100M (位点 6/7/8/9/10 共 5 处)，从 100M shutdown 应还原 8 处 */
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_100M) == 0);
+    assert(ctx.last_written == 5u);
+
     assert(zvp_hires_shutdown(&ctx) == 0);
     assert(!zvp_hires_is_enabled(&ctx));
     assert(ctx.last_err == ZVP_HIRES_ERR_NONE);
+    assert(ctx.last_written == 8u);
+    for (uint32_t i = 0u; i < cnt; i++) {
+        assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
+    }
+
+    /* 再验证从 8-bit 4:2:2 200M shutdown 应全量还原 11 处 */
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_200M) == 0);
+    assert(ctx.last_written == 11u);
+    assert(zvp_hires_shutdown(&ctx) == 0);
     assert(ctx.last_written == 11u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);

@@ -220,11 +220,31 @@ typedef struct zvp_ui {
     lv_obj_t *lbl_craw_telem_1;
     lv_obj_t *lbl_craw_telem_2;
 
-    /* 4.9K 超采 1080p 页控件 */
-    lv_obj_t *hires_opt_btns[ZVP_HIRES_MODE_COUNT];
-    lv_obj_t *hires_opt_badges[ZVP_HIRES_MODE_COUNT];
-    lv_obj_t *hires_opt_badge_lbls[ZVP_HIRES_MODE_COUNT];
+    /* 4.9K 超采 主页与2级弹窗控件 */
+    lv_obj_t *hires_cat_btns[3];
+    lv_obj_t *hires_cat_lbls[3];
+    lv_obj_t *hires_cat_badges[3];
+    lv_obj_t *hires_cat_badge_lbls[3];
     lv_obj_t *lbl_hires_status;
+
+    lv_obj_t *hires_modal_backdrop;
+    lv_obj_t *hires_modal_win;
+    lv_obj_t *lbl_hires_modal_title;
+    lv_obj_t *btn_hires_modal_close;
+    lv_obj_t *hires_depth_btns[2];  /* 0=10bit, 1=8bit */
+    lv_obj_t *hires_depth_lbls[2];
+    lv_obj_t *hires_fmt_btns[2];    /* 0=422, 1=420 */
+    lv_obj_t *hires_fmt_lbls[2];
+    lv_obj_t *hires_rate_btns[3];   /* 0=100M, 1=150M, 2=200M */
+    lv_obj_t *hires_rate_lbls[3];
+    lv_obj_t *lbl_hires_modal_hint;
+    lv_obj_t *btn_hires_modal_ok;
+    lv_obj_t *lbl_hires_modal_ok;
+    bool      hires_modal_open;
+    uint8_t   hires_modal_res;      /* 0=1080p, 1=4K */
+    uint8_t   hires_pick_depth;     /* 0=10bit, 1=8bit */
+    uint8_t   hires_pick_fmt;       /* 0=422, 1=420 */
+    uint8_t   hires_pick_rate;      /* 0=100M, 1=150M, 2=200M */
 
     /* 片门 3:2 Open Gate 页控件 */
     lv_obj_t *opengate_opt_btns[ZVP_OPENGATE_MODE_COUNT];

@@ -1755,6 +1755,246 @@ static void on_craw_uninstall_clicked(lv_event_t *e)
     trigger_craw_uninstall(rt, "touch");
 }
 
+static bool hires_unpack_mode(zvp_hires_mode_t mode, uint8_t *out_res, uint8_t *out_depth, uint8_t *out_fmt, uint8_t *out_rate)
+{
+    uint8_t r = 0u, d = 0u, f = 0u, rt = 1u;
+    switch (mode) {
+    case ZVP_HIRES_MODE_49K_100M:    r = 0u; d = 0u; f = 0u; rt = 0u; break;
+    case ZVP_HIRES_MODE_49K_150M:    r = 0u; d = 0u; f = 0u; rt = 1u; break;
+    case ZVP_HIRES_MODE_49K_200M:    r = 0u; d = 0u; f = 0u; rt = 2u; break;
+    case ZVP_HIRES_MODE_49K_8B_100M: r = 0u; d = 1u; f = 0u; rt = 0u; break;
+    case ZVP_HIRES_MODE_49K_8B_150M: r = 0u; d = 1u; f = 0u; rt = 1u; break;
+    case ZVP_HIRES_MODE_49K_8B_200M: r = 0u; d = 1u; f = 0u; rt = 2u; break;
+    case ZVP_HIRES_MODE_49K_4K_150M: r = 1u; d = 1u; f = 1u; rt = 1u; break;
+    default: return false;
+    }
+    if (out_res) *out_res = r;
+    if (out_depth) *out_depth = d;
+    if (out_fmt) *out_fmt = f;
+    if (out_rate) *out_rate = rt;
+    return true;
+}
+
+static zvp_hires_mode_t hires_resolve_mode(uint8_t res, uint8_t depth, uint8_t fmt, uint8_t rate)
+{
+    if (res == 0u) {
+        if (fmt != 0u) return ZVP_HIRES_MODE_COUNT;
+        if (depth == 0u) {
+            if (rate == 0u) return ZVP_HIRES_MODE_49K_100M;
+            if (rate == 1u) return ZVP_HIRES_MODE_49K_150M;
+            if (rate == 2u) return ZVP_HIRES_MODE_49K_200M;
+        } else if (depth == 1u) {
+            if (rate == 0u) return ZVP_HIRES_MODE_49K_8B_100M;
+            if (rate == 1u) return ZVP_HIRES_MODE_49K_8B_150M;
+            if (rate == 2u) return ZVP_HIRES_MODE_49K_8B_200M;
+        }
+        return ZVP_HIRES_MODE_COUNT;
+    }
+    if (res == 1u && depth == 1u && fmt == 1u && rate == 1u) {
+        return ZVP_HIRES_MODE_49K_4K_150M;
+    }
+    return ZVP_HIRES_MODE_COUNT;
+}
+
+static bool hires_depth_supported(uint8_t res, uint8_t d)
+{
+    return (res == 0u) ? (d <= 1u) : (d == 1u);
+}
+
+static bool hires_fmt_supported(uint8_t res, uint8_t f)
+{
+    return (res == 0u) ? (f == 0u) : (f == 1u);
+}
+
+static bool hires_rate_supported(uint8_t res, uint8_t r)
+{
+    return (res == 0u) ? (r <= 2u) : (r == 1u);
+}
+
+static void hires_style_opt_btn(lv_obj_t *btn, lv_obj_t *lbl, bool supported, bool selected, const char *txt)
+{
+    if (!btn || !lbl) return;
+    if (txt) set_label_if_changed(lbl, txt);
+    if (!supported) {
+        lv_obj_clear_state(btn, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(btn, ZVP_COLOR_BG_BLACK, LV_STATE_DEFAULT);
+        lv_obj_set_style_bg_opa(btn, 48, LV_STATE_DEFAULT);
+        lv_obj_set_style_border_opa(btn, 60, LV_STATE_DEFAULT);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0x787878), 0);
+        return;
+    }
+    lv_obj_set_style_bg_color(btn, ZVP_COLOR_WHITE, LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(btn, ZVP_OPA_BTN_IDLE, LV_STATE_DEFAULT);
+    lv_obj_set_style_border_opa(btn, ZVP_OPA_BORDER_NORM, LV_STATE_DEFAULT);
+    if (selected) {
+        lv_obj_add_state(btn, LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(lbl, ZVP_COLOR_BG_BLACK, 0);
+    } else {
+        lv_obj_clear_state(btn, LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(lbl, ZVP_COLOR_WHITE, 0);
+    }
+}
+
+static void hires_sync_modal_popup(zvp_ui_t *ui, const zvp_runtime_t *rt, const char *override_hint)
+{
+    if (!ui || !rt) return;
+    bool open = ui->hires_modal_open && (ui->active_page == ZVP_PAGE_1080P_OVERSAMPLE);
+    if (!open && ui->hires_modal_open) {
+        ui->hires_modal_open = false;
+    }
+    if (ui->hires_modal_backdrop) {
+        if (open) lv_obj_clear_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!open) return;
+
+    uint8_t res = ui->hires_modal_res ? 1u : 0u;
+    if (ui->lbl_hires_modal_title) {
+        set_label_if_changed(ui->lbl_hires_modal_title,
+                             res == 0u ? ZVP_TR("4.9K 超采 1080p", "4.9K -> 1080p", "4.9K -> 1080p")
+                                       : ZVP_TR("4.9K 超采 4K", "4.9K -> 4K", "4.9K -> 4K"));
+    }
+
+    static const char *const k_depth_base[2] = { "10bit", "8bit" };
+    static const char *const k_depth_unsup[2] = {
+        ZVP_TR("10bit (未支持)", "10bit (N/A)", "10bit (Chưa hỗ trợ)"),
+        ZVP_TR("8bit (未支持)", "8bit (N/A)", "8bit (Chưa hỗ trợ)")
+    };
+    for (uint8_t i = 0u; i < 2u; i++) {
+        bool sup = hires_depth_supported(res, i);
+        hires_style_opt_btn(ui->hires_depth_btns[i], ui->hires_depth_lbls[i], sup,
+                            sup && (ui->hires_pick_depth == i),
+                            sup ? k_depth_base[i] : k_depth_unsup[i]);
+    }
+
+    static const char *const k_fmt_base[2] = { "422", "420" };
+    static const char *const k_fmt_unsup[2] = {
+        ZVP_TR("422 (未支持)", "422 (N/A)", "422 (Chưa hỗ trợ)"),
+        ZVP_TR("420 (未支持)", "420 (N/A)", "420 (Chưa hỗ trợ)")
+    };
+    for (uint8_t i = 0u; i < 2u; i++) {
+        bool sup = hires_fmt_supported(res, i);
+        hires_style_opt_btn(ui->hires_fmt_btns[i], ui->hires_fmt_lbls[i], sup,
+                            sup && (ui->hires_pick_fmt == i),
+                            sup ? k_fmt_base[i] : k_fmt_unsup[i]);
+    }
+
+    static const char *const k_rate_base[3] = { "100M", "150M", "200M" };
+    static const char *const k_rate_unsup[3] = {
+        ZVP_TR("100M 未支持", "100M N/A", "100M N/A"),
+        ZVP_TR("150M 未支持", "150M N/A", "150M N/A"),
+        ZVP_TR("200M 未支持", "200M N/A", "200M N/A")
+    };
+    for (uint8_t i = 0u; i < 3u; i++) {
+        bool sup = hires_rate_supported(res, i);
+        hires_style_opt_btn(ui->hires_rate_btns[i], ui->hires_rate_lbls[i], sup,
+                            sup && (ui->hires_pick_rate == i),
+                            sup ? k_rate_base[i] : k_rate_unsup[i]);
+    }
+
+    zvp_hires_mode_t pick_mode = hires_resolve_mode(res, ui->hires_pick_depth, ui->hires_pick_fmt, ui->hires_pick_rate);
+    bool cur_active_match = (pick_mode != ZVP_HIRES_MODE_COUNT && rt->hires.mode == pick_mode);
+    if (ui->lbl_hires_modal_ok) {
+        set_label_if_changed(ui->lbl_hires_modal_ok,
+                             cur_active_match ? ZVP_TR("确定", "OK", "Xong") : ZVP_TR("启用", "Apply", "Bật"));
+    }
+
+    if (ui->lbl_hires_modal_hint) {
+        if (override_hint && override_hint[0]) {
+            set_label_if_changed(ui->lbl_hires_modal_hint, override_hint);
+        } else if (pick_mode == ZVP_HIRES_MODE_COUNT) {
+            set_label_if_changed(ui->lbl_hires_modal_hint,
+                                 ZVP_TR("当前组合未支持，请切换灰显以外选项",
+                                        "Unsupported combination", "Tổ hợp chưa hỗ trợ"));
+        } else {
+            char hint[128];
+            const char *pb = (ui->hires_pick_fmt == 1u)
+                ? ZVP_TR("支持机内回放", "In-cam playback OK", "Phát trên máy OK")
+                : ZVP_TR("需导出电脑回放", "PC playback only", "Xem trên PC");
+            snprintf(hint, sizeof(hint),
+                     cur_active_match
+                         ? ZVP_TR("已生效: %s %s %s %s · %s", "Active: %s %s %s %s · %s", "Đang bật: %s %s %s %s · %s")
+                         : ZVP_TR("预设: %s %s %s %s (%s) · 点参数/启用生效", "Preset: %s %s %s %s (%s)", "Chọn: %s %s %s %s (%s)"),
+                     res == 0u ? "1080p" : "4K",
+                     k_depth_base[ui->hires_pick_depth & 1u],
+                     k_fmt_base[ui->hires_pick_fmt & 1u],
+                     k_rate_base[(ui->hires_pick_rate < 3u) ? ui->hires_pick_rate : 1u],
+                     pb);
+            set_label_if_changed(ui->lbl_hires_modal_hint, hint);
+        }
+    }
+}
+
+static void hires_sync_ui(zvp_ui_t *ui, const zvp_runtime_t *rt)
+{
+    if (!ui || !rt || !ui->hires_cat_btns[0]) {
+        return;
+    }
+    uint8_t cur_res = 0u, cur_depth = 0u, cur_fmt = 0u, cur_rate = 1u;
+    bool hires_on = hires_unpack_mode(rt->hires.mode, &cur_res, &cur_depth, &cur_fmt, &cur_rate);
+    static const char *const k_d_txt[2] = { "10bit", "8bit" };
+    static const char *const k_f_txt[2] = { "422", "420" };
+    static const char *const k_r_txt[3] = { "100M", "150M", "200M" };
+
+    /* Slot 0: 关闭 */
+    bool is_off = (rt->hires.mode == ZVP_HIRES_MODE_OFF);
+    if (ui->hires_cat_lbls[0]) {
+        set_label_if_changed(ui->hires_cat_lbls[0],
+                             ZVP_TR("关闭 (原厂 4K 8bit 420 100M)", "OFF (Stock 4K 8bit 420 100M)", "Tắt (4K 8bit 420 100M gốc)"));
+    }
+    set_badge_checked(ui->hires_cat_badges[0], ui->hires_cat_badge_lbls[0], is_off,
+                      is_off ? ZVP_TR("已选", "ON", "Bật") : ZVP_TR("未选", "--", "--"));
+
+    /* Slot 1: 4.9K 超采 1080p */
+    bool is_1080 = hires_on && (cur_res == 0u);
+    if (ui->hires_cat_lbls[1]) {
+        char buf[64];
+        if (is_1080) {
+            snprintf(buf, sizeof(buf), ZVP_TR("4.9K 1080p (%s %s %s)", "1080p (%s %s %s)", "1080p (%s %s %s)"),
+                     k_d_txt[cur_depth & 1u], k_f_txt[cur_fmt & 1u], k_r_txt[cur_rate < 3u ? cur_rate : 1u]);
+            set_label_if_changed(ui->hires_cat_lbls[1], buf);
+        } else {
+            set_label_if_changed(ui->hires_cat_lbls[1], ZVP_TR("4.9K 超采 1080p", "4.9K -> 1080p", "4.9K -> 1080p"));
+        }
+    }
+    set_badge_checked(ui->hires_cat_badges[1], ui->hires_cat_badge_lbls[1], is_1080,
+                      is_1080 ? ZVP_TR("已选", "ON", "Bật") : ZVP_TR("设置", "Set", "Chọn"));
+
+    /* Slot 2: 4.9K 超采 4K */
+    bool is_4k = hires_on && (cur_res == 1u);
+    if (ui->hires_cat_lbls[2]) {
+        char buf[64];
+        if (is_4k) {
+            snprintf(buf, sizeof(buf), ZVP_TR("4.9K 4K (%s %s %s)", "4K (%s %s %s)", "4K (%s %s %s)"),
+                     k_d_txt[cur_depth & 1u], k_f_txt[cur_fmt & 1u], k_r_txt[cur_rate < 3u ? cur_rate : 1u]);
+            set_label_if_changed(ui->hires_cat_lbls[2], buf);
+        } else {
+            set_label_if_changed(ui->hires_cat_lbls[2], ZVP_TR("4.9K 超采 4K", "4.9K -> 4K", "4.9K -> 4K"));
+        }
+    }
+    set_badge_checked(ui->hires_cat_badges[2], ui->hires_cat_badge_lbls[2], is_4k,
+                      is_4k ? ZVP_TR("已选", "ON", "Bật") : ZVP_TR("设置", "Set", "Chọn"));
+
+    if (ui->lbl_hires_status) {
+        char hst[128];
+        snprintf(hst, sizeof(hst), ZVP_TR("状态: %s (切换:%u)", "Status: %s (cnt:%u)", "%s (đổi %u lần)"),
+                 rt->hires.status_msg[0] ? rt->hires.status_msg : ZVP_TR("就绪", "Ready", "Sẵn sàng"),
+                 (unsigned)rt->hires.apply_count);
+        set_label_if_changed(ui->lbl_hires_status, hst);
+    }
+
+    hires_sync_modal_popup(ui, rt, NULL);
+}
+
+static uint32_t hires_default_cat_slot(zvp_hires_mode_t mode)
+{
+    uint8_t res = 0u;
+    if (!hires_unpack_mode(mode, &res, NULL, NULL, NULL)) {
+        return 0u;
+    }
+    return (res == 0u) ? 1u : 2u;
+}
+
 static void trigger_hires_select_mode(zvp_runtime_t *rt, zvp_hires_mode_t mode, const char *src)
 {
     if (!rt || (uint32_t)mode >= ZVP_HIRES_MODE_COUNT) return;
@@ -1774,13 +2014,127 @@ static void trigger_hires_select_mode(zvp_runtime_t *rt, zvp_hires_mode_t mode, 
     zvp_ui_refresh(&rt->ui);
 }
 
-static void on_hires_opt_clicked(lv_event_t *e)
+static void open_hires_modal(zvp_runtime_t *rt, uint8_t target_res, const char *src)
 {
-    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (!rt) return;
+    target_res = target_res ? 1u : 0u;
+    rt->ui.hires_modal_res = target_res;
+
+    uint8_t cur_res = 0u, cur_d = 0u, cur_f = 0u, cur_r = 1u;
+    if (hires_unpack_mode(rt->hires.mode, &cur_res, &cur_d, &cur_f, &cur_r) && cur_res == target_res) {
+        rt->ui.hires_pick_depth = cur_d;
+        rt->ui.hires_pick_fmt = cur_f;
+        rt->ui.hires_pick_rate = cur_r;
+    } else if (target_res == 0u) {
+        rt->ui.hires_pick_depth = 0u; /* 10bit */
+        rt->ui.hires_pick_fmt = 0u;   /* 422 */
+        rt->ui.hires_pick_rate = 1u;  /* 150M */
+    } else {
+        rt->ui.hires_pick_depth = 1u; /* 8bit */
+        rt->ui.hires_pick_fmt = 1u;   /* 420 */
+        rt->ui.hires_pick_rate = 1u;  /* 150M */
+    }
+    rt->ui.hires_modal_open = true;
+    hires_sync_modal_popup(&rt->ui, rt, NULL);
+
+    uint8_t d = rt->ui.hires_pick_depth & 1u;
+    if (rt->ui.hires_depth_btns[d]) {
+        set_focus_obj(&rt->ui, rt->ui.hires_depth_btns[d]);
+    }
+    zvp_logf("[hires] modal open res=%u src=%s", (unsigned)target_res, src ? src : "?");
+}
+
+static void close_hires_modal(zvp_runtime_t *rt, bool restore_focus)
+{
+    if (!rt) return;
+    uint8_t res = rt->ui.hires_modal_res ? 1u : 0u;
+    rt->ui.hires_modal_open = false;
+    hires_sync_modal_popup(&rt->ui, rt, NULL);
+    if (restore_focus) {
+        lv_obj_t *card = rt->ui.hires_cat_btns[res ? 2u : 1u];
+        if (card) {
+            set_focus_obj(&rt->ui, card);
+        }
+    }
+}
+
+static void hires_pick_param(zvp_runtime_t *rt, uint8_t group, uint8_t idx, const char *src)
+{
+    if (!rt) return;
+    uint8_t res = rt->ui.hires_modal_res ? 1u : 0u;
+    bool sup = false;
+    if (group == 0u) sup = hires_depth_supported(res, idx);
+    else if (group == 1u) sup = hires_fmt_supported(res, idx);
+    else if (group == 2u) sup = hires_rate_supported(res, idx);
+
+    if (!sup) {
+        const char *msg = (res == 0u)
+            ? ZVP_TR("提示: 4.9K 1080p 目前仅支持 422 录制，420 暂未支持",
+                     "Notice: 1080p supports 422 only (420 N/A)", "Lưu ý: 1080p chỉ hỗ trợ 422")
+            : ZVP_TR("提示: 4.9K 4K 目前仅支持 8bit 420 150M，其余暂未支持",
+                     "Notice: 4K supports 8bit 420 150M only", "Lưu ý: 4K chỉ hỗ trợ 8bit 420 150M");
+        hires_sync_modal_popup(&rt->ui, rt, msg);
+        return;
+    }
+
+    if (group == 0u) rt->ui.hires_pick_depth = idx & 1u;
+    else if (group == 1u) rt->ui.hires_pick_fmt = idx & 1u;
+    else if (group == 2u) rt->ui.hires_pick_rate = (idx < 3u) ? idx : 1u;
+
+    zvp_hires_mode_t target = hires_resolve_mode(res, rt->ui.hires_pick_depth, rt->ui.hires_pick_fmt, rt->ui.hires_pick_rate);
+    if (target < ZVP_HIRES_MODE_COUNT) {
+        trigger_hires_select_mode(rt, target, src);
+    } else {
+        hires_sync_modal_popup(&rt->ui, rt, NULL);
+    }
+}
+
+static void on_hires_cat_clicked(lv_event_t *e)
+{
+    uint32_t slot = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     zvp_runtime_t *rt = zvp_runtime_get();
-    if (!rt || idx >= ZVP_HIRES_MODE_COUNT) return;
-    set_focus_obj(&rt->ui, rt->ui.hires_opt_btns[idx]);
-    trigger_hires_select_mode(rt, (zvp_hires_mode_t)idx, "touch");
+    if (!rt || slot >= 3u) return;
+    set_focus_obj(&rt->ui, rt->ui.hires_cat_btns[slot]);
+    if (slot == 0u) {
+        trigger_hires_select_mode(rt, ZVP_HIRES_MODE_OFF, "touch");
+    } else {
+        open_hires_modal(rt, (slot == 2u) ? 1u : 0u, "touch");
+    }
+}
+
+static void on_hires_modal_backdrop_clicked(lv_event_t *e)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return;
+    uint32_t force = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (force != 0u || lv_event_get_target_obj(e) == rt->ui.hires_modal_backdrop) {
+        close_hires_modal(rt, true);
+    }
+}
+
+static void on_hires_modal_opt_clicked(lv_event_t *e)
+{
+    uint32_t code = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return;
+    uint8_t group = (uint8_t)(code >> 8u);
+    uint8_t idx = (uint8_t)(code & 0xFFu);
+    lv_obj_t *btn = lv_event_get_target_obj(e);
+    if (btn) set_focus_obj(&rt->ui, btn);
+    hires_pick_param(rt, group, idx, "touch_modal");
+}
+
+static void on_hires_modal_ok_clicked(lv_event_t *e)
+{
+    (void)e;
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return;
+    uint8_t res = rt->ui.hires_modal_res ? 1u : 0u;
+    zvp_hires_mode_t target = hires_resolve_mode(res, rt->ui.hires_pick_depth, rt->ui.hires_pick_fmt, rt->ui.hires_pick_rate);
+    if (target < ZVP_HIRES_MODE_COUNT && rt->hires.mode != target) {
+        trigger_hires_select_mode(rt, target, "modal_ok");
+    }
+    close_hires_modal(rt, true);
 }
 
 static void trigger_opengate_select_mode(zvp_runtime_t *rt, zvp_opengate_mode_t mode, const char *src)
@@ -2532,58 +2886,47 @@ static void build_craw_page(zvp_ui_t *ui, lv_obj_t *page)
 static void build_hires_page(zvp_ui_t *ui, lv_obj_t *page)
 {
     lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(page, 6, 0);
+    lv_obj_set_style_pad_row(page, 8, 0);
 
-    static const char *const k_opt_titles[ZVP_HIRES_MODE_COUNT] = {
-        ZVP_TR("关闭 (原厂 4K 30p 100M)", "OFF (Stock 4K 30p 100M)", "Tắt (4K 30p 100M gốc)"),
-        ZVP_TR("4.9K 超采 1080p 10bit 100M", "4.9K->1080p 10bit 100M", "4.9K xuống 1080p 10-bit 100M"),
-        ZVP_TR("4.9K 超采 1080p 10bit 150M", "4.9K->1080p 10bit 150M", "4.9K xuống 1080p 10-bit 150M"),
-        ZVP_TR("4.9K 超采 4K 8bit 150M", "4.9K->4K 8bit 150M", "4.9K xuống 4K 8-bit 150M"),
-        ZVP_TR("4.9K 超采 1080p 10bit 200M", "4.9K->1080p 10bit 200M", "4.9K xuống 1080p 10-bit 200M")
-    };
-    static const char *const k_opt_descs[ZVP_HIRES_MODE_COUNT] = {
-        ZVP_TR("还原全部内存位点 · 原厂 4K 流程", "Stock bytes · Native 4K pipeline", "Thiết lập gốc · Xử lý 4K gốc"),
-        ZVP_TR("10-bit 4:2:2 · 原厂写卡压力 (推荐)", "10-bit 4:2:2 · Stock SD load", "10-bit 4:2:2 · Tải ghi thẻ như gốc"),
-        ZVP_TR("10-bit 4:2:2 · 高码流 (~149M 总码)", "10-bit 4:2:2 · High ~149M total", "10-bit 4:2:2 · Tổng khoảng 149M"),
-        ZVP_TR("8-bit 4:2:0 · 保留 4K 提码至 150M", "8-bit 4:2:0 · 4K @ 150M", "8-bit 4:2:0 · 4K ở 150M"),
-        ZVP_TR("10-bit 4:2:2 · 极速卡专用 (~200M)", "10-bit 4:2:2 · V60+ card (~200M)", "10-bit 4:2:2 · Thẻ V60+ (khoảng 200M)")
+    static const char *const k_init_titles[3] = {
+        ZVP_TR("关闭 (原厂 4K 8bit 420 100M)", "OFF (Stock 4K 8bit 420 100M)", "Tắt (4K 8bit 420 100M gốc)"),
+        ZVP_TR("4.9K 超采 1080p", "4.9K -> 1080p", "4.9K -> 1080p"),
+        ZVP_TR("4.9K 超采 4K", "4.9K -> 4K", "4.9K -> 4K")
     };
 
-    for (uint32_t i = 0u; i < ZVP_HIRES_MODE_COUNT; i++) {
-        lv_obj_t *btn = create_click_card(page, 430, 58);
-        lv_obj_set_style_pad_ver(btn, 5, 0);
+    for (uint32_t i = 0u; i < 3u; i++) {
+        lv_obj_t *btn = create_click_card(page, 430, 56);
+        lv_obj_set_style_pad_hor(btn, 10, 0);
+        lv_obj_set_style_pad_ver(btn, 6, 0);
         lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_add_event_cb(btn, on_hires_opt_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_add_event_cb(btn, on_hires_cat_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
-        lv_obj_t *txt_box = lv_obj_create(btn);
-        lv_obj_remove_style_all(txt_box);
-        lv_obj_set_size(txt_box, 310, 46);
-        lv_obj_set_flex_flow(txt_box, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(txt_box, 2, 0);
-        lv_obj_clear_flag(txt_box, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_clear_flag(txt_box, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *lbl = make_label(btn, k_init_titles[i], &zvp_font_zh20, ZVP_COLOR_WHITE);
+        lv_obj_set_width(lbl, 332);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_CLIP);
+        ui->hires_cat_lbls[i] = lbl;
 
-        make_label(txt_box, k_opt_titles[i], &zvp_font_zh20, ZVP_COLOR_WHITE);
-        make_label(txt_box, k_opt_descs[i], &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
-
-        ui->hires_opt_badges[i] = make_state_badge(btn, 78, 38, ZVP_TR("未选", "--", "--"), &ui->hires_opt_badge_lbls[i]);
-        lv_obj_add_flag(ui->hires_opt_badges[i], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(ui->hires_opt_badges[i], on_hires_opt_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
-        ui->hires_opt_btns[i] = btn;
+        ui->hires_cat_badges[i] = make_state_badge(btn, 72, 34, ZVP_TR("未选", "--", "--"), &ui->hires_cat_badge_lbls[i]);
+        lv_obj_add_flag(ui->hires_cat_badges[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(ui->hires_cat_badges[i], on_hires_cat_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        ui->hires_cat_btns[i] = btn;
     }
 
-    /* 底部录制指引与内存状态卡片 (430x92) */
-    lv_obj_t *info_card = create_card(page, 430, 92);
-    lv_obj_set_style_pad_ver(info_card, 6, 0);
+    /* 底部录制与机内回放指引卡片 (430x110) */
+    lv_obj_t *info_card = create_card(page, 430, 110);
+    lv_obj_set_style_pad_ver(info_card, 8, 0);
     lv_obj_set_flex_flow(info_card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(info_card, 3, 0);
+    lv_obj_set_style_pad_row(info_card, 5, 0);
 
-    make_label(info_card, ZVP_TR("录制指引 · 仅改 RAM 零写闪存", "Guide · RAM-Only Safe Patch", "Hướng dẫn · Chỉ áp dụng trong RAM"), &zvp_font_zh18, ZVP_COLOR_WHITE);
+    make_label(info_card,
+               ZVP_TR("机身设为 XAVC S 4K 30p 100M · 仅改 RAM 零写闪存",
+                      "Set XAVC S 4K 30p 100M · RAM-Only Safe Patch", "Đặt 4K 30p 100M · Chỉ ghi RAM"),
+               &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_t *lbl_hint = make_label(
         info_card,
-        ZVP_TR("机身切至 XAVC S 4K 30p 100M 后选用上方档位",
-               "Set camera to XAVC S 4K 30p 100M before recording", "Chọn XAVC S 4K 30p 100M trước khi quay"),
+        ZVP_TR("仅 8bit 420 支持机内回放 · 422 格式需导出电脑播放",
+               "In-cam playback: 8bit 420 only · 422 needs PC", "Phát trên máy: chỉ 8bit 420 · 422 xem trên PC"),
         &zvp_font_zh18,
         ZVP_COLOR_TEXT_SUB);
     lv_label_set_long_mode(lbl_hint, LV_LABEL_LONG_WRAP);
@@ -2592,6 +2935,118 @@ static void build_hires_page(zvp_ui_t *ui, lv_obj_t *page)
     ui->lbl_hires_status = make_label(info_card, ZVP_TR("状态: 就绪", "Status: Ready", "Sẵn sàng"), &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_label_set_long_mode(ui->lbl_hires_status, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(ui->lbl_hires_status, 400);
+}
+
+static lv_obj_t *make_hires_modal_btn(lv_obj_t *parent, int32_t w, const char *txt, uint32_t code, lv_obj_t **out_lbl)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_size(btn, w, 44);
+    style_mono_btn(btn);
+    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_style_pad_hor(btn, 4, 0);
+    lv_obj_add_event_cb(btn, on_hires_modal_opt_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)code);
+    lv_obj_t *lbl = make_label(btn, txt, &zvp_font_zh20, ZVP_COLOR_WHITE);
+    lv_obj_center(lbl);
+    if (out_lbl) *out_lbl = lbl;
+    return btn;
+}
+
+static void build_hires_modal(zvp_ui_t *ui, lv_obj_t *scr)
+{
+    ui->hires_modal_backdrop = lv_obj_create(scr);
+    lv_obj_remove_style_all(ui->hires_modal_backdrop);
+    lv_obj_set_pos(ui->hires_modal_backdrop, 0, 0);
+    lv_obj_set_size(ui->hires_modal_backdrop, ZVP_SCREEN_WIDTH, ZVP_SCREEN_HEIGHT);
+    lv_obj_set_style_bg_color(ui->hires_modal_backdrop, ZVP_COLOR_BG_BLACK, 0);
+    lv_obj_set_style_bg_opa(ui->hires_modal_backdrop, 128, 0);
+    lv_obj_add_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(ui->hires_modal_backdrop, on_hires_modal_backdrop_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)0u);
+
+    ui->hires_modal_win = lv_obj_create(ui->hires_modal_backdrop);
+    lv_obj_set_pos(ui->hires_modal_win, 114, 34);
+    lv_obj_set_size(ui->hires_modal_win, 508, 412);
+    style_glass_panel(ui->hires_modal_win, 10);
+    lv_obj_set_style_bg_opa(ui->hires_modal_win, 238, 0);
+    lv_obj_set_style_border_width(ui->hires_modal_win, 2, 0);
+    lv_obj_set_style_border_opa(ui->hires_modal_win, 220, 0);
+    lv_obj_set_style_pad_all(ui->hires_modal_win, 12, 0);
+    lv_obj_set_flex_flow(ui->hires_modal_win, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(ui->hires_modal_win, 8, 0);
+    lv_obj_clear_flag(ui->hires_modal_win, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* 顶栏 */
+    lv_obj_t *hdr = lv_obj_create(ui->hires_modal_win);
+    lv_obj_remove_style_all(hdr);
+    lv_obj_set_size(hdr, 484, 34);
+    lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(hdr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    ui->lbl_hires_modal_title = make_label(hdr, ZVP_TR("4.9K 超采 1080p", "4.9K -> 1080p", "4.9K -> 1080p"), &zvp_font_zh24, ZVP_COLOR_WHITE);
+
+    ui->btn_hires_modal_close = lv_button_create(hdr);
+    lv_obj_set_size(ui->btn_hires_modal_close, 72, 30);
+    style_mono_btn(ui->btn_hires_modal_close);
+    lv_obj_add_event_cb(ui->btn_hires_modal_close, on_hires_modal_backdrop_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)1u);
+    lv_obj_t *lbl_cls = make_label(ui->btn_hires_modal_close, ZVP_TR("关闭", "Close", "Đóng"), &zvp_font_zh18, ZVP_COLOR_WHITE);
+    lv_obj_center(lbl_cls);
+
+    /* 分组1: 色深 (10bit / 8bit) */
+    make_label(ui->hires_modal_win, ZVP_TR("色深选择", "Bit Depth", "Độ sâu màu"), &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
+    lv_obj_t *row_d = lv_obj_create(ui->hires_modal_win);
+    lv_obj_remove_style_all(row_d);
+    lv_obj_set_size(row_d, 484, 46);
+    lv_obj_set_flex_flow(row_d, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row_d, 8, 0);
+    lv_obj_clear_flag(row_d, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    ui->hires_depth_btns[0] = make_hires_modal_btn(row_d, 238, "10bit", (0u << 8u) | 0u, &ui->hires_depth_lbls[0]);
+    ui->hires_depth_btns[1] = make_hires_modal_btn(row_d, 238, "8bit",  (0u << 8u) | 1u, &ui->hires_depth_lbls[1]);
+
+    /* 分组2: 录制采样 (422 / 420) */
+    make_label(ui->hires_modal_win, ZVP_TR("录制采样", "Chroma", "Lấy mẫu màu"), &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
+    lv_obj_t *row_f = lv_obj_create(ui->hires_modal_win);
+    lv_obj_remove_style_all(row_f);
+    lv_obj_set_size(row_f, 484, 46);
+    lv_obj_set_flex_flow(row_f, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row_f, 8, 0);
+    lv_obj_clear_flag(row_f, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    ui->hires_fmt_btns[0] = make_hires_modal_btn(row_f, 238, "422", (1u << 8u) | 0u, &ui->hires_fmt_lbls[0]);
+    ui->hires_fmt_btns[1] = make_hires_modal_btn(row_f, 238, "420", (1u << 8u) | 1u, &ui->hires_fmt_lbls[1]);
+
+    /* 分组3: 码率 (100M / 150M / 200M) */
+    make_label(ui->hires_modal_win, ZVP_TR("码率", "Bitrate", "Bitrate"), &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
+    lv_obj_t *row_r = lv_obj_create(ui->hires_modal_win);
+    lv_obj_remove_style_all(row_r);
+    lv_obj_set_size(row_r, 484, 46);
+    lv_obj_set_flex_flow(row_r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row_r, 8, 0);
+    lv_obj_clear_flag(row_r, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    ui->hires_rate_btns[0] = make_hires_modal_btn(row_r, 156, "100M", (2u << 8u) | 0u, &ui->hires_rate_lbls[0]);
+    ui->hires_rate_btns[1] = make_hires_modal_btn(row_r, 156, "150M", (2u << 8u) | 1u, &ui->hires_rate_lbls[1]);
+    ui->hires_rate_btns[2] = make_hires_modal_btn(row_r, 156, "200M", (2u << 8u) | 2u, &ui->hires_rate_lbls[2]);
+
+    /* 底部状态提示 + 确定/启用按钮 */
+    lv_obj_t *ftr = lv_obj_create(ui->hires_modal_win);
+    lv_obj_remove_style_all(ftr);
+    lv_obj_set_size(ftr, 484, 62);
+    lv_obj_set_flex_flow(ftr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ftr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(ftr, 6, 0);
+    lv_obj_clear_flag(ftr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    ui->lbl_hires_modal_hint = make_label(ftr, "", &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
+    lv_label_set_long_mode(ui->lbl_hires_modal_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(ui->lbl_hires_modal_hint, 358);
+
+    ui->btn_hires_modal_ok = lv_button_create(ftr);
+    lv_obj_set_size(ui->btn_hires_modal_ok, 114, 44);
+    style_mono_btn(ui->btn_hires_modal_ok);
+    lv_obj_set_style_radius(ui->btn_hires_modal_ok, 6, 0);
+    lv_obj_add_event_cb(ui->btn_hires_modal_ok, on_hires_modal_ok_clicked, LV_EVENT_CLICKED, NULL);
+    ui->lbl_hires_modal_ok = make_label(ui->btn_hires_modal_ok, ZVP_TR("确定", "OK", "Xong"), &zvp_font_zh20, ZVP_COLOR_WHITE);
+    lv_obj_center(ui->lbl_hires_modal_ok);
+
+    lv_obj_add_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void build_opengate_page(zvp_ui_t *ui, lv_obj_t *page)
@@ -3268,6 +3723,7 @@ void zvp_ui_build(zvp_ui_t *ui)
         ui->zoom_drop_btns[i] = zb;
     }
     lv_obj_add_flag(ui->zoom_drop_backdrop, LV_OBJ_FLAG_HIDDEN);
+    build_hires_modal(ui, ui->scr);
 
     ui->built = true;
     zvp_ui_switch_page(ui, ZVP_PAGE_LUT);
@@ -3284,6 +3740,12 @@ void zvp_ui_switch_page(zvp_ui_t *ui, zvp_ui_page_t page)
         ui->zoom_drop_open = false;
         if (ui->zoom_drop_backdrop) {
             lv_obj_add_flag(ui->zoom_drop_backdrop, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (ui->hires_modal_open && page != ZVP_PAGE_1080P_OVERSAMPLE) {
+        ui->hires_modal_open = false;
+        if (ui->hires_modal_backdrop) {
+            lv_obj_add_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_HIDDEN);
         }
     }
     ui->active_page = page;
@@ -3319,6 +3781,11 @@ void zvp_ui_switch_page(zvp_ui_t *ui, zvp_ui_page_t page)
         zvp_runtime_t *rt = zvp_runtime_get();
         if (rt && zvp_color_cal_sync_external_bright(&rt->color_cal, zvp_monotonic_ms())) {
             zvp_ui_refresh(ui);
+        }
+    } else if (page == ZVP_PAGE_1080P_OVERSAMPLE) {
+        zvp_runtime_t *rt = zvp_runtime_get();
+        if (rt) {
+            hires_sync_ui(ui, rt);
         }
     }
     for (int i = 0; i < ZVP_PAGE_COUNT; ++i) {
@@ -3451,8 +3918,9 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
                 } else if (i == ZVP_PAGE_2K_CRAW) {
                     first = ui->btn_craw_mode;
                 } else if (i == ZVP_PAGE_1080P_OVERSAMPLE) {
-                    uint32_t sel = ((uint32_t)rt->hires.mode < ZVP_HIRES_MODE_COUNT) ? (uint32_t)rt->hires.mode : 0u;
-                    first = ui->hires_opt_btns[sel];
+                    hires_sync_ui(ui, rt);
+                    uint32_t sel = hires_default_cat_slot(rt->hires.mode);
+                    first = ui->hires_cat_btns[sel];
                 } else if (i == ZVP_PAGE_OPEN_GATE) {
                     uint32_t sel = ((uint32_t)rt->opengate.mode < ZVP_OPENGATE_MODE_COUNT) ? (uint32_t)rt->opengate.mode : 0u;
                     first = ui->opengate_opt_btns[sel];
@@ -4068,30 +4536,85 @@ bool zvp_ui_handle_nav_key(zvp_ui_t *ui, uint32_t act_mask)
         return true;
     }
 
-    /* 6. 焦点位于右侧 Page 8 (4.9K 超采 1080p 选项列表) */
+    /* 6. 焦点位于右侧 Page (4.9K 超采 总览 + 2级弹窗参数选择器) */
     if (ui->active_page == ZVP_PAGE_1080P_OVERSAMPLE) {
+        if (ui->hires_modal_open) {
+            /* 0..1=色深(10b,8b), 2..3=录制(422,420), 4..6=码率(100M,150M,200M), 7=确定/启用, 8=关闭 */
+            lv_obj_t *m_objs[9] = {
+                ui->hires_depth_btns[0], ui->hires_depth_btns[1],
+                ui->hires_fmt_btns[0],   ui->hires_fmt_btns[1],
+                ui->hires_rate_btns[0],  ui->hires_rate_btns[1], ui->hires_rate_btns[2],
+                ui->btn_hires_modal_ok,
+                ui->btn_hires_modal_close
+            };
+            int cur_m = -1;
+            for (int k = 0; k < 9; k++) {
+                if (cur == m_objs[k]) {
+                    cur_m = k;
+                    break;
+                }
+            }
+            if (cur_m < 0) {
+                set_focus_obj(ui, m_objs[ui->hires_pick_depth & 1u]);
+                return true;
+            }
+            if (act_mask & ZVP_ACT_DIAL_PREV) {
+                set_focus_obj(ui, m_objs[(cur_m + 8) % 9]);
+            } else if (act_mask & ZVP_ACT_DIAL_NEXT) {
+                set_focus_obj(ui, m_objs[(cur_m + 1) % 9]);
+            } else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_NAV_RIGHT)) {
+                bool is_r = (act_mask & ZVP_ACT_NAV_RIGHT) != 0u;
+                int next_m = cur_m;
+                if (cur_m <= 1) next_m = cur_m ^ 1;
+                else if (cur_m <= 3) next_m = 2 + ((cur_m - 2) ^ 1);
+                else if (cur_m <= 6) next_m = 4 + ((cur_m - 4 + (is_r ? 1 : 2)) % 3);
+                else if (!is_r) {
+                    close_hires_modal(rt, true);
+                    return true;
+                }
+                set_focus_obj(ui, m_objs[next_m]);
+            } else if (act_mask & ZVP_ACT_NAV_UP) {
+                int up_map[9] = { 8, 8, 0, 1, 2, 2, 3, 5, 7 };
+                set_focus_obj(ui, m_objs[up_map[cur_m]]);
+            } else if (act_mask & ZVP_ACT_NAV_DOWN) {
+                int dn_map[9] = { 2, 3, 4, 6, 7, 7, 7, 8, 0 };
+                set_focus_obj(ui, m_objs[dn_map[cur_m]]);
+            } else if (act_mask & ZVP_ACT_NAV_ENTER) {
+                if (cur_m <= 1) hires_pick_param(rt, 0u, (uint8_t)cur_m, "key_modal");
+                else if (cur_m <= 3) hires_pick_param(rt, 1u, (uint8_t)(cur_m - 2), "key_modal");
+                else if (cur_m <= 6) hires_pick_param(rt, 2u, (uint8_t)(cur_m - 4), "key_modal");
+                else if (cur_m == 7) on_hires_modal_ok_clicked(NULL);
+                else close_hires_modal(rt, true);
+            }
+            return true;
+        }
+
         int cur_idx = -1;
-        for (int i = 0; i < ZVP_HIRES_MODE_COUNT; i++) {
-            if (cur == ui->hires_opt_btns[i]) {
+        for (int i = 0; i < 3; i++) {
+            if (cur == ui->hires_cat_btns[i]) {
                 cur_idx = i;
                 break;
             }
         }
         if (cur_idx < 0) {
-            uint32_t sel = ((uint32_t)rt->hires.mode < ZVP_HIRES_MODE_COUNT) ? (uint32_t)rt->hires.mode : 0u;
-            set_focus_obj(ui, ui->hires_opt_btns[sel]);
+            uint32_t sel = hires_default_cat_slot(rt->hires.mode);
+            set_focus_obj(ui, ui->hires_cat_btns[sel]);
             return true;
         }
         if (act_mask & ZVP_ACT_NAV_LEFT) {
             set_focus_obj(ui, ui->nav_btns[ZVP_PAGE_1080P_OVERSAMPLE]);
         } else if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) {
-            int prev = (cur_idx + ZVP_HIRES_MODE_COUNT - 1) % ZVP_HIRES_MODE_COUNT;
-            set_focus_obj(ui, ui->hires_opt_btns[prev]);
+            set_focus_obj(ui, ui->hires_cat_btns[(cur_idx + 2) % 3]);
         } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) {
-            int next = (cur_idx + 1) % ZVP_HIRES_MODE_COUNT;
-            set_focus_obj(ui, ui->hires_opt_btns[next]);
-        } else if (act_mask & ZVP_ACT_NAV_ENTER) {
-            trigger_hires_select_mode(rt, (zvp_hires_mode_t)cur_idx, "key");
+            set_focus_obj(ui, ui->hires_cat_btns[(cur_idx + 1) % 3]);
+        } else if (act_mask & (ZVP_ACT_NAV_RIGHT | ZVP_ACT_NAV_ENTER)) {
+            if (cur_idx == 0) {
+                if (act_mask & ZVP_ACT_NAV_ENTER) {
+                    trigger_hires_select_mode(rt, ZVP_HIRES_MODE_OFF, "key");
+                }
+            } else {
+                open_hires_modal(rt, (cur_idx == 2) ? 1u : 0u, "key");
+            }
         }
         return true;
     }
@@ -4513,21 +5036,8 @@ void zvp_ui_refresh(zvp_ui_t *ui)
         }
     }
 
-    /* 4.9K 超采 1080p 选项列表页更新 */
-    if (ui->hires_opt_btns[0]) {
-        for (uint32_t i = 0u; i < ZVP_HIRES_MODE_COUNT; i++) {
-            bool is_cur = ((uint32_t)rt->hires.mode == i);
-            set_badge_checked(ui->hires_opt_badges[i], ui->hires_opt_badge_lbls[i], is_cur,
-                              is_cur ? ZVP_TR("已选", "ON", "Bật") : ZVP_TR("未选", "--", "--"));
-        }
-        if (ui->lbl_hires_status) {
-            char hst[128];
-            snprintf(hst, sizeof(hst), ZVP_TR("状态: %s (切换:%u)", "Status: %s (cnt:%u)", "%s (đổi %u lần)"),
-                     rt->hires.status_msg[0] ? rt->hires.status_msg : ZVP_TR("就绪", "Ready", "Sẵn sàng"),
-                     (unsigned)rt->hires.apply_count);
-            set_label_if_changed(ui->lbl_hires_status, hst);
-        }
-    }
+    /* 4.9K 超采 多级分类页更新 */
+    hires_sync_ui(ui, rt);
 
     /* 片门 3:2 Open Gate 选项列表页更新 */
     if (ui->opengate_opt_btns[0]) {
@@ -4793,6 +5303,10 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
                 if (ui->zoom_drop_backdrop) {
                     lv_obj_add_flag(ui->zoom_drop_backdrop, LV_OBJ_FLAG_HIDDEN);
                 }
+                ui->hires_modal_open = false;
+                if (ui->hires_modal_backdrop) {
+                    lv_obj_add_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_HIDDEN);
+                }
                 lv_obj_add_flag(ui->left_nav, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_add_flag(ui->right_panel, LV_OBJ_FLAG_HIDDEN);
                 if (ui->lut_top_layer) {
@@ -4874,6 +5388,10 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
             ui->zoom_drop_open = false;
             if (ui->zoom_drop_backdrop) {
                 lv_obj_add_flag(ui->zoom_drop_backdrop, LV_OBJ_FLAG_HIDDEN);
+            }
+            ui->hires_modal_open = false;
+            if (ui->hires_modal_backdrop) {
+                lv_obj_add_flag(ui->hires_modal_backdrop, LV_OBJ_FLAG_HIDDEN);
             }
             lv_obj_add_flag(ui->mini_win, LV_OBJ_FLAG_HIDDEN);
             if (ui->pal_win) lv_obj_add_flag(ui->pal_win, LV_OBJ_FLAG_HIDDEN);

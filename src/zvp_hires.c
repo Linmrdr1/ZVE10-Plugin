@@ -87,12 +87,37 @@ static const uint8_t k_rate200m_site7[4] = { 0x11u, 0x41u, 0x2Eu, 0x00u };
 static const uint8_t k_rate200m_site8[4] = { 0x5Du, 0x5Fu, 0x00u, 0x00u };
 static const uint8_t k_rate200m_site9[4] = { 0xE9u, 0x32u, 0x06u, 0x00u };
 
+/* 8-bit 4:2:2 (High 4:2:2 @ L5.1, BitDepth=0, EbcModeLD=5, EbcModeCD=7) 位点 6 与位点 10 字节 */
+static const uint8_t k_8b422_site6[6]  = { 0x7Au, 0x33u, 0x02u, 0x00u, 0x05u, 0x07u };
+static const uint8_t k_8b422_site10[6] = { 0x00u, 0x02u, 0x01u, 0x03u, 0x05u, 0x07u };
+
 static const uint8_t *hires_rate200m_bytes(uint32_t idx)
 {
     if (idx == 7u) return k_rate200m_site7;
     if (idx == 8u) return k_rate200m_site8;
     if (idx == 9u) return k_rate200m_site9;
     return NULL;
+}
+
+static const uint8_t *hires_8b422_bytes(uint32_t idx)
+{
+    if (idx == 6u) return k_8b422_site6;
+    if (idx == 10u) return k_8b422_site10;
+    return NULL;
+}
+
+static bool hires_is_1080_10bit_mode(zvp_hires_mode_t mode)
+{
+    return (mode == ZVP_HIRES_MODE_49K_100M ||
+            mode == ZVP_HIRES_MODE_49K_150M ||
+            mode == ZVP_HIRES_MODE_49K_200M);
+}
+
+static bool hires_is_1080_8bit_mode(zvp_hires_mode_t mode)
+{
+    return (mode == ZVP_HIRES_MODE_49K_8B_100M ||
+            mode == ZVP_HIRES_MODE_49K_8B_150M ||
+            mode == ZVP_HIRES_MODE_49K_8B_200M);
 }
 
 static uint32_t rd_le32(const uint8_t *p)
@@ -135,9 +160,11 @@ static int preflight_sites(const zvp_hires_ctx_t *ctx, int32_t *out_bad_idx)
             return -EIO;
         }
         const uint8_t *r200 = hires_rate200m_bytes(i);
+        const uint8_t *b8 = hires_8b422_bytes(i);
         if (memcmp(buf, s->stock, s->len) != 0 &&
             memcmp(buf, s->patched, s->len) != 0 &&
-            (!r200 || memcmp(buf, r200, s->len) != 0)) {
+            (!r200 || memcmp(buf, r200, s->len) != 0) &&
+            (!b8 || memcmp(buf, b8, s->len) != 0)) {
             if (out_bad_idx) *out_bad_idx = (int32_t)i;
             return -EFAULT;
         }
@@ -197,28 +224,38 @@ static const uint8_t *hires_want_bytes(const zvp_hires_site_t *s,
                                        uint32_t idx,
                                        zvp_hires_mode_t mode)
 {
-    if (mode == ZVP_HIRES_MODE_49K_200M) {
-        const uint8_t *r200 = hires_rate200m_bytes(idx);
-        return r200 ? r200 : s->patched;
-    }
-    if (mode == ZVP_HIRES_MODE_49K_150M) {
-        return s->patched;
-    }
-    if (mode == ZVP_HIRES_MODE_49K_100M) {
-        /* 100M 档保留位点 7/8/9 (target/peak/CPB) 为原厂值，仅切 4.9K 超采与 10-bit 4:2:2 */
-        if (idx == 7u || idx == 8u || idx == 9u) {
-            return s->stock;
-        }
-        return s->patched;
+    if (mode == ZVP_HIRES_MODE_OFF) {
+        return s->stock;
     }
     if (mode == ZVP_HIRES_MODE_49K_4K_150M) {
         /* 4K 150M 档保持 4.9K->4K 8-bit 4:2:0 原厂管线，仅写入码率/峰值/CPB 位点 7/8/9 */
-        if (idx == 7u || idx == 8u || idx == 9u) {
+        return (idx == 7u || idx == 8u || idx == 9u) ? s->patched : s->stock;
+    }
+
+    const bool is_1080_8b = hires_is_1080_8bit_mode(mode);
+    const bool is_1080_10b = hires_is_1080_10bit_mode(mode);
+    if (!is_1080_8b && !is_1080_10b) {
+        return s->stock;
+    }
+
+    /* 位点 7/8/9 控制目标/峰值/CPB 码率，8-bit 与 10-bit 4:2:2 共用三档码率表 */
+    if (idx == 7u || idx == 8u || idx == 9u) {
+        if (mode == ZVP_HIRES_MODE_49K_200M || mode == ZVP_HIRES_MODE_49K_8B_200M) {
+            const uint8_t *r200 = hires_rate200m_bytes(idx);
+            return r200 ? r200 : s->patched;
+        }
+        if (mode == ZVP_HIRES_MODE_49K_150M || mode == ZVP_HIRES_MODE_49K_8B_150M) {
             return s->patched;
         }
         return s->stock;
     }
-    return s->stock;
+
+    /* 位点 6/10 区分 8-bit 4:2:2 与 10-bit 4:2:2 编码配置，其余位点 (0..5) 通用 */
+    if (is_1080_8b) {
+        const uint8_t *b8 = hires_8b422_bytes(idx);
+        return b8 ? b8 : s->patched;
+    }
+    return s->patched;
 }
 
 int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
@@ -288,23 +325,35 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
     ctx->apply_count++;
     if (mode == ZVP_HIRES_MODE_49K_100M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已开启 1080p 100M (8/11) · 用 4K 30p 100M 录片",
-                        "Active 1080p 100M (8/11) · 4K 30p 100M", "Bật 1080p 100M (8/11) · 4K 30p 100M"));
+                 ZVP_TR("已开启 1080p 10bit 422 100M (8/11)",
+                        "Active 1080p 10bit 422 100M (8/11)", "Bật 1080p 10b 422 100M (8/11)"));
     } else if (mode == ZVP_HIRES_MODE_49K_150M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已开启 1080p 150M (11/11) · 用 4K 30p 100M 录片",
-                        "Active 1080p 150M (11/11) · 4K 30p 100M", "Bật 1080p 150M (11/11) · 4K 30p 100M"));
-    } else if (mode == ZVP_HIRES_MODE_49K_4K_150M) {
-        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已开启 4K 150M 8bit (3/11) · 用 4K 30p 100M 录片",
-                        "Active 4K 150M 8bit (3/11) · 4K 30p 100M", "Bật 4K 150M 8-bit (3/11) · 4K 30p 100M"));
+                 ZVP_TR("已开启 1080p 10bit 422 150M (11/11)",
+                        "Active 1080p 10bit 422 150M (11/11)", "Bật 1080p 10b 422 150M (11/11)"));
     } else if (mode == ZVP_HIRES_MODE_49K_200M) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已开启 1080p 200M (11/11) · 需高速卡+4K30p",
-                        "Active 1080p 200M (11/11) · V60+ & 4K30p", "Bật 1080p 200M (11/11) · V60+ và 4K30p"));
+                 ZVP_TR("已开启 1080p 10bit 422 200M (11/11)",
+                        "Active 1080p 10bit 422 200M (11/11)", "Bật 1080p 10b 422 200M (11/11)"));
+    } else if (mode == ZVP_HIRES_MODE_49K_8B_100M) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("已开启 1080p 8bit 422 100M (8/11)",
+                        "Active 1080p 8bit 422 100M (8/11)", "Bật 1080p 8b 422 100M (8/11)"));
+    } else if (mode == ZVP_HIRES_MODE_49K_8B_150M) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("已开启 1080p 8bit 422 150M (11/11)",
+                        "Active 1080p 8bit 422 150M (11/11)", "Bật 1080p 8b 422 150M (11/11)"));
+    } else if (mode == ZVP_HIRES_MODE_49K_8B_200M) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("已开启 1080p 8bit 422 200M (11/11)",
+                        "Active 1080p 8bit 422 200M (11/11)", "Bật 1080p 8b 422 200M (11/11)"));
+    } else if (mode == ZVP_HIRES_MODE_49K_4K_150M) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("已开启 4K 8bit 420 150M (3/11)",
+                        "Active 4K 8bit 420 150M (3/11)", "Bật 4K 8b 420 150M (3/11)"));
     } else {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已关闭 · 已恢复原厂 4K 30p", "Off · Restored Stock 4K 30p", "Tắt · Đã khôi phục 4K 30p gốc"));
+                 ZVP_TR("已关闭 · 已恢复原厂 4K 8bit 420", "Off · Stock 4K 8bit 420", "Tắt · Khôi phục 4K 8bit 420"));
     }
     return 0;
 }
