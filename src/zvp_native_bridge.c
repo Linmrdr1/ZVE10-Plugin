@@ -2421,6 +2421,354 @@ int zvp_bridge_init_hires_ops(zvp_hires_platform_ops_t *out_ops)
     return 0;
 }
 
+typedef int   (*zvp_fn_mwrap_bk_read_t)(int bkid, void *buf);
+typedef int   (*zvp_fn_mwrap_bk_write_t)(int bkid, const void *buf);
+typedef int   (*zvp_fn_bkup_read_t)(int bkid, void *buf);
+typedef int   (*zvp_fn_bkup_write_t)(int bkid, const void *buf);
+typedef void *(*zvp_fn_wrap_util_ctor_t)(void *self);
+typedef void *(*zvp_fn_wrap_util_dtor_t)(void *self);
+typedef int   (*zvp_fn_wrap_util_is_rec_t)(void *self, void *view_product);
+typedef void *(*zvp_fn_tree_get_inst_t)(void);
+typedef int   (*zvp_fn_tree_is_mr_t)(void *self);
+
+#define ZVP_BKID_MV_TV_SYS       0x010704FD
+#define ZVP_BKID_MV_FMT_MAIN     0x01070087
+#define ZVP_BKID_MV_FMT_SPEC     0x01071452
+#define ZVP_BKID_MV_SZ           0x01070CA0
+#define ZVP_BKID_MV_REC_SPEC_4K  0x01071454
+#define ZVP_BKID_MV_REC_SPEC_HD  0x01071455
+#define ZVP_BKID_MV_4K_FPS_PRI   0x01071459
+#define ZVP_BKID_MV_4K_FPS_SEC   0x01070CD9
+#define ZVP_BKID_MV_HD_FPS_PRI   0x01071469
+#define ZVP_BKID_MV_HD_FPS_SEC   0x01071468
+
+static struct {
+    bool                    probed;
+    bool                    ready;
+    zvp_fn_mwrap_bk_read_t  mwrap_bk_read;
+    zvp_fn_mwrap_bk_write_t mwrap_bk_write;
+    zvp_fn_bkup_read_t      bkup_read;
+    zvp_fn_bkup_write_t     bkup_write;
+    zvp_fn_wrap_util_ctor_t wrap_ctor;
+    zvp_fn_wrap_util_dtor_t wrap_dtor;
+    zvp_fn_wrap_util_is_rec_t is_rec;
+    zvp_fn_tree_get_inst_t  tree_inst;
+    zvp_fn_tree_is_mr_t     tree_is_mr;
+} s_movie_syms;
+
+typedef struct {
+    uint32_t bkid;
+    uint16_t cache_item_id;
+    bool     non_mr_only;
+} zvp_movie_bk_desc_t;
+
+typedef struct {
+    uint32_t bkid;
+    uint16_t cache_item_id;
+    uint8_t  val;
+    bool     non_mr_only;
+} zvp_movie_bk_entry_t;
+
+/* 索尼录制格式与设置全量 Backup 描述表（用于原厂快照与安全还原） */
+static const zvp_movie_bk_desc_t k_movie_bk_desc[] = {
+    { 0x01070087u, 0x03A3u, false }, /* fmt_main: 9=XAVC S */
+    { 0x01071452u, 0x016Cu, true  }, /* fmt_spec: 11=4K, 10=HD */
+    { 0x01071459u, 0x03AFu, false }, /* 4K fps/rate primary */
+    { 0x01070CD9u, 0x018Cu, false }, /* 4K fps/rate secondary */
+    { 0x01071469u, 0x0182u, false }, /* HD fps/rate primary */
+    { 0x01071468u, 0x0183u, false }, /* HD fps/rate secondary */
+    { 0x01070C9Eu, 0x0184u, false }, /* active fps/rate primary */
+    { 0x01070C9Au, 0x0185u, false }, /* active fps/rate secondary */
+    { 0x01070C9Cu, 0x0186u, false }, /* stream flags */
+    { 0x01070C98u, 0x0187u, false },
+    { 0x01070C96u, 0x0188u, false },
+    { 0x01070CA0u, 0x0189u, false }, /* size: 4=4K, 0=1080p */
+    { 0x0107119Du, 0x018Au, false }, /* proxy/sub flag */
+    { 0x010709C6u, 0x0074u, false },
+    { 0x01071454u, 0x018Du, true  }, /* 4K rec spec */
+    { 0x01071455u, 0x018Bu, true  }, /* HD rec spec */
+    { 0x010714B4u, 0x0172u, true  }, /* HD sub spec */
+};
+
+#define ZVP_MOVIE_SNAP_CNT (sizeof(k_movie_bk_desc) / sizeof(k_movie_bk_desc[0]))
+static bool    s_movie_orig_captured = false;
+static uint8_t s_movie_orig_vals[ZVP_MOVIE_SNAP_CNT];
+static bool    s_movie_orig_valid[ZVP_MOVIE_SNAP_CNT];
+
+static bool movie_ensure_syms(void)
+{
+    if (s_movie_syms.ready) {
+        return true;
+    }
+    (void)bright_ensure_syms();
+    if (!s_movie_syms.mwrap_bk_read) {
+        s_movie_syms.mwrap_bk_read = (zvp_fn_mwrap_bk_read_t)bright_find_sym(
+            "_ZN21CmnViewModelIfWrapper10backupReadEiPv", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_movie_syms.mwrap_bk_write) {
+        s_movie_syms.mwrap_bk_write = (zvp_fn_mwrap_bk_write_t)bright_find_sym(
+            "_ZN21CmnViewModelIfWrapper11backupWriteEiPKv", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_movie_syms.bkup_read) {
+        s_movie_syms.bkup_read = (zvp_fn_bkup_read_t)bright_find_sym(
+            "_ZN13BackupManager9Bkup_ReadEiPv", "/usr/lib/libObj.so");
+    }
+    if (!s_movie_syms.bkup_write) {
+        s_movie_syms.bkup_write = (zvp_fn_bkup_write_t)bright_find_sym(
+            "_ZN13BackupManager10Bkup_WriteEiPKv", "/usr/lib/libObj.so");
+    }
+    if (!s_movie_syms.wrap_ctor) {
+        s_movie_syms.wrap_ctor = (zvp_fn_wrap_util_ctor_t)bright_find_sym(
+            "_ZN18WrapperSettingUtilC1Ev", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_movie_syms.wrap_dtor) {
+        s_movie_syms.wrap_dtor = (zvp_fn_wrap_util_dtor_t)bright_find_sym(
+            "_ZN18WrapperSettingUtilD1Ev", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_movie_syms.is_rec) {
+        s_movie_syms.is_rec = (zvp_fn_wrap_util_is_rec_t)bright_find_sym(
+            "_ZN18WrapperSettingUtil16isMovieRecordingEP15ViewBaseProduct", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_movie_syms.tree_inst) {
+        s_movie_syms.tree_inst = (zvp_fn_tree_get_inst_t)bright_find_sym(
+            "_ZN17CmnModelAndTreeId11getInstanceEv", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_movie_syms.tree_is_mr) {
+        s_movie_syms.tree_is_mr = (zvp_fn_tree_is_mr_t)bright_find_sym(
+            "_ZN17CmnModelAndTreeId8isModeMREv", "/usr/lib/viewUnified2.so");
+    }
+    s_movie_syms.ready = (s_movie_syms.mwrap_bk_read != NULL &&
+                          s_movie_syms.mwrap_bk_write != NULL &&
+                          s_movie_syms.bkup_read != NULL &&
+                          s_movie_syms.bkup_write != NULL);
+    if (!s_movie_syms.ready && !s_movie_syms.probed) {
+        s_movie_syms.probed = true;
+        zvp_logf("[movie_sync] syms partial: mr=%d mw=%d br=%d bw=%d cu=%d",
+                 s_movie_syms.mwrap_bk_read != NULL,
+                 s_movie_syms.mwrap_bk_write != NULL,
+                 s_movie_syms.bkup_read != NULL,
+                 s_movie_syms.bkup_write != NULL,
+                 s_bright_syms.cache_update_i != NULL);
+    }
+    return s_movie_syms.ready;
+}
+
+static bool movie_is_recording(void)
+{
+    if (!s_movie_syms.wrap_ctor || !s_movie_syms.wrap_dtor || !s_movie_syms.is_rec) {
+        return false;
+    }
+    uint8_t util_buf[32];
+    memset(util_buf, 0, sizeof(util_buf));
+    s_movie_syms.wrap_ctor(util_buf);
+    int rec = s_movie_syms.is_rec(util_buf, NULL);
+    s_movie_syms.wrap_dtor(util_buf);
+    return rec != 0;
+}
+
+static bool movie_is_mr_mode(void)
+{
+    if (!s_movie_syms.tree_inst || !s_movie_syms.tree_is_mr) {
+        return false;
+    }
+    void *inst = s_movie_syms.tree_inst();
+    return inst ? (s_movie_syms.tree_is_mr(inst) != 0) : false;
+}
+
+static bool movie_read_u8(uint32_t bkid, bool non_mr_only, uint8_t *out_val)
+{
+    if (!out_val) return false;
+    uint32_t tmp = 0u;
+    int rc = non_mr_only ? s_movie_syms.bkup_read((int)bkid, &tmp)
+                         : s_movie_syms.mwrap_bk_read((int)bkid, &tmp);
+    *out_val = (uint8_t)(tmp & 0xFFu);
+    return rc == 0;
+}
+
+static int movie_write_entry(uint32_t bkid, uint16_t cache_item_id, uint8_t val, bool non_mr_only, bool is_mr)
+{
+    if (non_mr_only && is_mr) {
+        return 0;
+    }
+    uint32_t tmp = (uint32_t)val;
+    int rc = non_mr_only ? s_movie_syms.bkup_write((int)bkid, &tmp)
+                         : s_movie_syms.mwrap_bk_write((int)bkid, &tmp);
+    if (s_bright_syms.cache_update_i && cache_item_id != 0u) {
+        s_bright_syms.cache_update_i((int)cache_item_id, (int)val);
+    }
+    /* Bkup_Write 与 backupWrite 在非 MR 下均写同区：写后立即回读验证确保真生效 */
+    uint8_t rb = 0u;
+    if (!movie_read_u8(bkid, non_mr_only, &rb) || rb != val) {
+        zvp_logf("[movie_sync] verify fail bkid=0x%08x want=%u got=%u rc=%d",
+                 (unsigned)bkid, (unsigned)val, (unsigned)rb, rc);
+        return -EIO;
+    }
+    return 0;
+}
+
+static void movie_capture_orig_snapshot(void)
+{
+    if (s_movie_orig_captured) {
+        return;
+    }
+    for (size_t i = 0; i < ZVP_MOVIE_SNAP_CNT; ++i) {
+        uint8_t v = 0u;
+        s_movie_orig_valid[i] = movie_read_u8(k_movie_bk_desc[i].bkid, k_movie_bk_desc[i].non_mr_only, &v);
+        s_movie_orig_vals[i] = v;
+    }
+    s_movie_orig_captured = true;
+    zvp_logf("[movie_sync] orig snapshot: fmt=%u spec52=%u sz=%u 4k=%u/%u/%u hd=%u/%u/%u",
+             (unsigned)s_movie_orig_vals[0], (unsigned)s_movie_orig_vals[1], (unsigned)s_movie_orig_vals[11],
+             (unsigned)s_movie_orig_vals[2], (unsigned)s_movie_orig_vals[3], (unsigned)s_movie_orig_vals[14],
+             (unsigned)s_movie_orig_vals[4], (unsigned)s_movie_orig_vals[5], (unsigned)s_movie_orig_vals[15]);
+}
+
+static bool movie_already_at_spec(zvp_movie_spec_t spec, bool is_mr)
+{
+    uint8_t fmt = 0u, sz = 0u, sp52 = 0u;
+    if (!movie_read_u8(ZVP_BKID_MV_FMT_MAIN, false, &fmt) ||
+        !movie_read_u8(ZVP_BKID_MV_SZ, false, &sz)) {
+        return false;
+    }
+    if (fmt != 9u) {
+        return false;
+    }
+    if (spec == ZVP_MOVIE_SPEC_4K_30P) {
+        uint8_t p4k = 0u, s4k = 0u, r54 = 0u;
+        if (sz != 4u) return false;
+        if (!is_mr && (!movie_read_u8(ZVP_BKID_MV_FMT_SPEC, true, &sp52) || sp52 != 11u)) return false;
+        if (!movie_read_u8(ZVP_BKID_MV_4K_FPS_PRI, false, &p4k) || p4k != 14u) return false;
+        if (!movie_read_u8(ZVP_BKID_MV_4K_FPS_SEC, false, &s4k) || s4k != 2u) return false;
+        if (!is_mr && (!movie_read_u8(ZVP_BKID_MV_REC_SPEC_4K, true, &r54) || r54 != 14u)) return false;
+        return true;
+    }
+    if (spec == ZVP_MOVIE_SPEC_HD_24P || spec == ZVP_MOVIE_SPEC_HD_30P) {
+        uint8_t want_sl = (spec == ZVP_MOVIE_SPEC_HD_24P) ? 3u : 2u;
+        uint8_t want_r55 = (spec == ZVP_MOVIE_SPEC_HD_24P) ? 2u : 1u;
+        uint8_t phd = 0u, shd = 0u, r55 = 0u;
+        if (sz != 0u) return false;
+        if (!is_mr && (!movie_read_u8(ZVP_BKID_MV_FMT_SPEC, true, &sp52) || sp52 != 10u)) return false;
+        if (!movie_read_u8(ZVP_BKID_MV_HD_FPS_PRI, false, &phd) || phd != 10u) return false;
+        if (!movie_read_u8(ZVP_BKID_MV_HD_FPS_SEC, false, &shd) || shd != want_sl) return false;
+        if (!is_mr && (!movie_read_u8(ZVP_BKID_MV_REC_SPEC_HD, true, &r55) || r55 != want_r55)) return false;
+        return true;
+    }
+    return false;
+}
+
+int zvp_bridge_sync_movie_rec_preset(zvp_movie_spec_t spec)
+{
+    if (spec == ZVP_MOVIE_SPEC_STOCK) {
+        return zvp_bridge_restore_movie_rec_snapshot();
+    }
+    if (spec < ZVP_MOVIE_SPEC_4K_30P || spec > ZVP_MOVIE_SPEC_HD_30P) {
+        return -EINVAL;
+    }
+    if (!movie_ensure_syms()) {
+        return -ENOSYS;
+    }
+    if (movie_is_recording()) {
+        zvp_logf("[movie_sync] skip spec=%u: camera is recording", (unsigned)spec);
+        return -EBUSY;
+    }
+
+    movie_capture_orig_snapshot();
+
+    uint8_t tv_sys = 0u;
+    (void)movie_read_u8(ZVP_BKID_MV_TV_SYS, true, &tv_sys);
+    bool is_ntsc = (tv_sys == 1u);
+    bool is_mr   = movie_is_mr_mode();
+
+    if (movie_already_at_spec(spec, is_mr)) {
+        zvp_logf("[movie_sync] already matched spec=%u (%s, mr=%d)",
+                 (unsigned)spec, is_ntsc ? "NTSC" : "PAL", is_mr ? 1 : 0);
+        return 0;
+    }
+
+    static const zvp_movie_bk_entry_t k_4k_30p_tbl[] = {
+        { 0x01070087u, 0x03A3u, 9u,  false },
+        { 0x01071452u, 0x016Cu, 11u, true  },
+        { 0x01071459u, 0x03AFu, 14u, false },
+        { 0x01070CD9u, 0x018Cu, 2u,  false },
+        { 0x01070C9Eu, 0x0184u, 14u, false },
+        { 0x01070C9Au, 0x0185u, 2u,  false },
+        { 0x01070C9Cu, 0x0186u, 6u,  false },
+        { 0x01070C98u, 0x0187u, 1u,  false },
+        { 0x01070C96u, 0x0188u, 1u,  false },
+        { 0x01070CA0u, 0x0189u, 4u,  false },
+        { 0x0107119Du, 0x018Au, 0u,  false },
+        { 0x010709C6u, 0x0074u, 0u,  false },
+        { 0x01071454u, 0x018Du, 14u, true  },
+    };
+    const uint8_t hd_sl  = (spec == ZVP_MOVIE_SPEC_HD_24P) ? 3u : 2u;
+    const uint8_t hd_r55 = (spec == ZVP_MOVIE_SPEC_HD_24P) ? 2u : 1u;
+    const zvp_movie_bk_entry_t k_hd_tbl[] = {
+        { 0x01070087u, 0x03A3u, 9u,     false },
+        { 0x01071452u, 0x016Cu, 10u,    true  },
+        { 0x01071469u, 0x0182u, 10u,    false },
+        { 0x01071468u, 0x0183u, hd_sl,  false },
+        { 0x01070C9Eu, 0x0184u, 10u,    false },
+        { 0x01070C9Au, 0x0185u, hd_sl,  false },
+        { 0x01070C9Cu, 0x0186u, 1u,     false },
+        { 0x01070C98u, 0x0187u, 1u,     false },
+        { 0x01070C96u, 0x0188u, 1u,     false },
+        { 0x01070CA0u, 0x0189u, 0u,     false },
+        { 0x0107119Du, 0x018Au, 0u,     false },
+        { 0x010709C6u, 0x0074u, 0u,     false },
+        { 0x01071455u, 0x018Bu, hd_r55, true  },
+        { 0x010714B4u, 0x0172u, 0u,     true  },
+    };
+
+    const zvp_movie_bk_entry_t *tbl = (spec == ZVP_MOVIE_SPEC_4K_30P) ? k_4k_30p_tbl : k_hd_tbl;
+    size_t count = (spec == ZVP_MOVIE_SPEC_4K_30P) ? (sizeof(k_4k_30p_tbl) / sizeof(k_4k_30p_tbl[0]))
+                                                   : (sizeof(k_hd_tbl) / sizeof(k_hd_tbl[0]));
+    int last_err = 0;
+    for (size_t i = 0; i < count; ++i) {
+        int wrc = movie_write_entry(tbl[i].bkid, tbl[i].cache_item_id, tbl[i].val, tbl[i].non_mr_only, is_mr);
+        if (wrc != 0 && last_err == 0) {
+            last_err = wrc;
+        }
+    }
+    zvp_logf("[movie_sync] switched spec=%u (%s, mr=%d, cu=%d) rc=%d",
+             (unsigned)spec, is_ntsc ? "NTSC" : "PAL", is_mr ? 1 : 0,
+             s_bright_syms.cache_update_i != NULL, last_err);
+    return last_err;
+}
+
+int zvp_bridge_restore_movie_rec_snapshot(void)
+{
+    if (!s_movie_orig_captured) {
+        return 0;
+    }
+    if (!movie_ensure_syms()) {
+        return -ENOSYS;
+    }
+    if (movie_is_recording()) {
+        zvp_logf("[movie_sync] skip restore: camera is recording");
+        return -EBUSY;
+    }
+    bool is_mr = movie_is_mr_mode();
+    int last_err = 0;
+    for (size_t i = 0; i < ZVP_MOVIE_SNAP_CNT; ++i) {
+        if (!s_movie_orig_valid[i]) {
+            continue;
+        }
+        int wrc = movie_write_entry(k_movie_bk_desc[i].bkid,
+                                    k_movie_bk_desc[i].cache_item_id,
+                                    s_movie_orig_vals[i],
+                                    k_movie_bk_desc[i].non_mr_only,
+                                    is_mr);
+        if (wrc != 0 && last_err == 0) {
+            last_err = wrc;
+        }
+    }
+    if (last_err == 0) {
+        s_movie_orig_captured = false;
+    }
+    zvp_logf("[movie_sync] restored orig snapshot (mr=%d) rc=%d", is_mr ? 1 : 0, last_err);
+    return last_err;
+}
+
 int zvp_bridge_init_opengate_ops(zvp_opengate_platform_ops_t *out_ops)
 {
     if (!out_ops) {

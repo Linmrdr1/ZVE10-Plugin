@@ -4,12 +4,21 @@
 #include <stdio.h>
 #include <string.h>
 
+#define OG_CAMCORE_0X44_PA_BASE 0x03E66D10u
+
+#define OG_U16_LE(v) \
+    { (uint8_t)((uint32_t)(v) & 0xFFu), (uint8_t)(((uint32_t)(v) >> 8) & 0xFFu) }
+#define OG_UNCROP_U16(off, s0, p0) \
+    { (OG_CAMCORE_0X44_PA_BASE + (off)), 2u, ZVP_OPENGATE_GRP_UNCROP, OG_U16_LE(s0), OG_U16_LE(p0) }
+
 /*
  * ZV-E10 2.03 av-cam.bin (ORIL v4, PA0=0x035C6000, DATA VA=0x64560700)
- * 21 个已通过逐字节比对 + Unicorn Thumb-2 仿真验证的 Open Gate 3:2 位点：
+ * 42 个已通过逐字节比对 + Unicorn Thumb-2 仿真 + 真机实测验证的 Open Gate / Binning 位点：
  *   - [0..3]   Group A (ExlHelper): 4 处 ldr rX, [rY, #0x70] -> movs rX, #0 (output_aspect=0, 3:2)
  *   - [4..16]  Group B (SEL24/25/30): 13 处 4K/HD 返回指令 -> mov/movne/moveq r0, #0x44 (Mode 10)
  *   - [17..20] Group C (Timing Row 10): Mode 10 NTSC/PAL V1/V2 -> 2425 (0x0979, ~23.98p)
+ *   - [21..40] Group D (CamCore 0x44 前段水平解裁切 @ PA 0x03E66D10): 仅放开前段宽度 1600->1996 (保持垂直高度<=1192与后段原厂兼容)
+ *   - [41]     Group E (CamCore 0x44 +0x2F0): output_aspect 1 (16:9) -> 0 (3:2)
  */
 static const zvp_opengate_site_t k_opengate_sites[ZVP_OPENGATE_SITE_COUNT] = {
     /* 0: EXL_MAIN (0x6377BC66): ldr r5, [r0, #0x70] (05 6F) -> movs r5, #0 (00 25) */
@@ -51,6 +60,38 @@ static const zvp_opengate_site_t k_opengate_sites[ZVP_OPENGATE_SITE_COUNT] = {
       { 0x15u, 0x09u, 0x00u, 0x00u }, { 0x79u, 0x09u, 0x00u, 0x00u } },
     { 0x03E78BA8u, 4u, ZVP_OPENGATE_GRP_TIMING24P,
       { 0x15u, 0x09u, 0x00u, 0x00u }, { 0x79u, 0x09u, 0x00u, 0x00u } },
+
+    /* 21..40: Group D — CamCore drive_key=0x44 (PA 0x03E66D10) 前段水平解裁切 1600->1996
+     * 严禁改写垂直高度 (>1192) 或 +0xD0/+0x208..+0x2F8 后段边界，避免半按快门 S1 与关闭防抖时花屏/下溢重启 */
+    /* +0x3C 块 */
+    OG_UNCROP_U16(0x3Cu, 1616u, 2008u),
+    OG_UNCROP_U16(0x44u, 1616u, 2008u),
+    OG_UNCROP_U16(0x48u,    6u,    4u),
+    OG_UNCROP_U16(0x4Cu, 1600u, 1996u),
+    /* +0x50 块 */
+    OG_UNCROP_U16(0x50u, 1616u, 2008u),
+    OG_UNCROP_U16(0x58u, 1616u, 2008u),
+    OG_UNCROP_U16(0x5Cu,    6u,    4u),
+    OG_UNCROP_U16(0x60u, 1600u, 1996u),
+    /* +0x6C 块 */
+    OG_UNCROP_U16(0x6Cu, 1632u, 2024u),
+    OG_UNCROP_U16(0x74u, 1616u, 2008u),
+    OG_UNCROP_U16(0x78u,   14u,   12u),
+    OG_UNCROP_U16(0x7Cu, 1600u, 1996u),
+    /* +0x80 raw_cut 块 */
+    OG_UNCROP_U16(0x80u, 1632u, 2024u),
+    OG_UNCROP_U16(0x88u, 1616u, 2008u),
+    OG_UNCROP_U16(0x8Cu,   14u,   12u),
+    OG_UNCROP_U16(0x90u, 1600u, 1996u),
+    /* +0x94 块 */
+    OG_UNCROP_U16(0x94u, 1632u, 2024u),
+    OG_UNCROP_U16(0x9Cu, 1616u, 2008u),
+    OG_UNCROP_U16(0xA0u,   14u,   12u),
+    OG_UNCROP_U16(0xA4u, 1600u, 1996u),
+
+    /* 41: Group E — CamCore 0x44 +0x2F0 (PA 0x03E67000) output_aspect: 1 (16:9) -> 0 (3:2) */
+    { OG_CAMCORE_0X44_PA_BASE + 0x2F0u, 4u, ZVP_OPENGATE_GRP_M10_ASPECT,
+      { 0x01u, 0x00u, 0x00u, 0x00u }, { 0x00u, 0x00u, 0x00u, 0x00u } },
 };
 
 static uint32_t read_le32(const uint8_t *p)
@@ -64,9 +105,19 @@ static bool opengate_group_active(zvp_opengate_group_t grp, zvp_opengate_mode_t 
     case ZVP_OPENGATE_MODE_51K_32:
         return grp == ZVP_OPENGATE_GRP_EXL;
     case ZVP_OPENGATE_MODE_2K_FULL_24P:
-        return true; /* ExlHelper + Mode10 + Timing24p */
+        return true; /* Exl + Mode10 + Timing24p + Uncrop + M10 Aspect(3:2) */
     case ZVP_OPENGATE_MODE_2K_FULL_30P:
-        return grp == ZVP_OPENGATE_GRP_EXL || grp == ZVP_OPENGATE_GRP_MODE10;
+        return grp == ZVP_OPENGATE_GRP_EXL ||
+               grp == ZVP_OPENGATE_GRP_MODE10 ||
+               grp == ZVP_OPENGATE_GRP_UNCROP ||
+               grp == ZVP_OPENGATE_GRP_M10_ASPECT;
+    case ZVP_OPENGATE_MODE_BINNING_24P:
+        return grp == ZVP_OPENGATE_GRP_MODE10 ||
+               grp == ZVP_OPENGATE_GRP_TIMING24P ||
+               grp == ZVP_OPENGATE_GRP_UNCROP;
+    case ZVP_OPENGATE_MODE_BINNING_30P:
+        return grp == ZVP_OPENGATE_GRP_MODE10 ||
+               grp == ZVP_OPENGATE_GRP_UNCROP;
     case ZVP_OPENGATE_MODE_OFF:
     default:
         return false;
@@ -272,6 +323,14 @@ int zvp_opengate_set_mode(zvp_opengate_ctx_t *ctx, zvp_opengate_mode_t mode)
     } else if (mode == ZVP_OPENGATE_MODE_2K_FULL_30P) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
                  ZVP_TR("全幅 2K 25/30p (Mode 10) 已启用 (改写 %u 位点)", "Full 2K 25/30p ON (%u sites)", "Bật toàn khung 2K 25/30p (%u vị trí)"),
+                 (unsigned)written);
+    } else if (mode == ZVP_OPENGATE_MODE_BINNING_24P) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("合并采样 24p (16:9 3x3) 已启用 (改写 %u 位点)", "Binning 24p 16:9 ON (%u sites)", "Bật gộp 3x3 24p (%u vị trí)"),
+                 (unsigned)written);
+    } else if (mode == ZVP_OPENGATE_MODE_BINNING_30P) {
+        snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                 ZVP_TR("合并采样 25/30p (16:9 3x3) 已启用 (改写 %u 位点)", "Binning 25/30p 16:9 ON (%u sites)", "Bật gộp 3x3 25/30p (%u vị trí)"),
                  (unsigned)written);
     } else {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),

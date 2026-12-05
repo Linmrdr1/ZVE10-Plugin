@@ -56,6 +56,8 @@ int zvp_bridge_init_platform(zvp_wifi5g_platform_ops_t *out_wifi_ops,
                              zvp_gate_ops_t *out_gate_ops);
 int zvp_bridge_init_craw_ops(zvp_craw_platform_ops_t *out_craw_ops);
 int zvp_bridge_init_hires_ops(zvp_hires_platform_ops_t *out_ops);
+int zvp_bridge_sync_movie_rec_preset(zvp_movie_spec_t spec);
+int zvp_bridge_restore_movie_rec_snapshot(void);
 int zvp_bridge_init_opengate_ops(zvp_opengate_platform_ops_t *out_ops);
 int zvp_bridge_init_lut_ops(zvp_lut_platform_ops_t *out_lut_ops);
 int zvp_bridge_init_color_cal_ops(zvp_color_cal_platform_ops_t *out_ops);
@@ -221,36 +223,41 @@ typedef struct zvp_ui {
     lv_obj_t *lbl_craw_telem_1;
     lv_obj_t *lbl_craw_telem_2;
 
-    /* 4.9K 超采 主页与2级弹窗控件 */
-    lv_obj_t *hires_cat_btns[3];
-    lv_obj_t *hires_cat_lbls[3];
-    lv_obj_t *hires_cat_badges[3];
-    lv_obj_t *hires_cat_badge_lbls[3];
+    /* 采样 (4.9K 超采 + Mode10 全幅合并采样) 主页与2级弹窗控件 */
+    lv_obj_t *hires_cat_btns[4];
+    lv_obj_t *hires_cat_lbls[4];
+    lv_obj_t *hires_cat_badges[4];
+    lv_obj_t *hires_cat_badge_lbls[4];
     lv_obj_t *lbl_hires_status;
 
     lv_obj_t *hires_modal_backdrop;
     lv_obj_t *hires_modal_win;
     lv_obj_t *lbl_hires_modal_title;
     lv_obj_t *btn_hires_modal_close;
+    lv_obj_t *lbl_hires_fps_title;
+    lv_obj_t *hires_fps_row;
+    lv_obj_t *hires_fps_btns[2];    /* 0=24p, 1=25/30p (仅全幅合并采样显示) */
+    lv_obj_t *hires_fps_lbls[2];
     lv_obj_t *hires_depth_btns[2];  /* 0=10bit, 1=8bit */
     lv_obj_t *hires_depth_lbls[2];
     lv_obj_t *hires_fmt_btns[2];    /* 0=422, 1=420 */
     lv_obj_t *hires_fmt_lbls[2];
-    lv_obj_t *hires_rate_btns[3];   /* 0=100M, 1=150M, 2=200M */
-    lv_obj_t *hires_rate_lbls[3];
+    lv_obj_t *hires_rate_btns[4];   /* 0=50M, 1=100M, 2=150M, 3=200M */
+    lv_obj_t *hires_rate_lbls[4];
     lv_obj_t *lbl_hires_modal_hint;
     lv_obj_t *btn_hires_modal_ok;
     lv_obj_t *lbl_hires_modal_ok;
     bool      hires_modal_open;
-    uint8_t   hires_modal_res;      /* 0=1080p, 1=4K */
+    uint8_t   hires_modal_res;      /* 0=4.9K 1080p, 1=4.9K 4K, 2=全幅合并 1080p */
+    uint8_t   hires_pick_fps;       /* 0=24p, 1=25/30p */
     uint8_t   hires_pick_depth;     /* 0=10bit, 1=8bit */
     uint8_t   hires_pick_fmt;       /* 0=422, 1=420 */
-    uint8_t   hires_pick_rate;      /* 0=100M, 1=150M, 2=200M */
+    uint8_t   hires_pick_rate;      /* 0=50M, 1=100M, 2=150M, 3=200M */
 
-    /* 片门 3:2 Open Gate 页控件 */
-    lv_obj_t *opengate_opt_btns[ZVP_OPENGATE_MODE_COUNT];
-    lv_obj_t *opengate_opt_badges[ZVP_OPENGATE_MODE_COUNT];
-    lv_obj_t *opengate_opt_badge_lbls[ZVP_OPENGATE_MODE_COUNT];
+    /* 片门 3:2 Open Gate 页控件 (0..3) */
+    lv_obj_t *opengate_opt_btns[ZVP_OPENGATE_PAGE_OPT_COUNT];
+    lv_obj_t *opengate_opt_badges[ZVP_OPENGATE_PAGE_OPT_COUNT];
+    lv_obj_t *opengate_opt_badge_lbls[ZVP_OPENGATE_PAGE_OPT_COUNT];
     lv_obj_t *lbl_opengate_status;
 
     /* 设置与安全页控件 */
@@ -462,6 +469,7 @@ typedef struct zvp_runtime {
     zvp_craw_ctx_t craw;
     zvp_hires_ctx_t hires;
     zvp_opengate_ctx_t opengate;
+    int32_t movie_sync_rc;
     zvp_lut_ctx_t lut;
     zvp_color_cal_ctx_t color_cal;
     zvp_palette_ctx_t palette;

@@ -3498,7 +3498,7 @@ static void test_hires_49k_oversample_and_guards(void)
     const zvp_hires_site_t *sites = zvp_hires_get_sites(&cnt);
     assert(sites != NULL);
     assert(cnt == ZVP_HIRES_SITE_COUNT);
-    assert(cnt == 11u);
+    assert(cnt == 32u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(sites[i].len > 0u && sites[i].len <= ZVP_HIRES_MAX_SITE_BYTES);
         assert(((sites[i].pa & 0xFFFu) + sites[i].len) <= 0x1000u);
@@ -3539,7 +3539,8 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(ctx.last_err == ZVP_HIRES_ERR_NONE);
     assert(ctx.last_written == 8u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = (i == 7u || i == 8u || i == 9u) ? sites[i].stock : sites[i].patched;
+        const uint8_t *exp = (i < ZVP_HIRES_CORE_SITE_COUNT && i != 7u && i != 8u && i != 9u)
+            ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
@@ -3547,7 +3548,8 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(ctx.mode == ZVP_HIRES_MODE_49K_150M);
     assert(ctx.last_written == 3u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        assert(memcmp(g_mock_hires.site_buf[i], sites[i].patched, sites[i].len) == 0);
+        const uint8_t *exp = (i < ZVP_HIRES_CORE_SITE_COUNT) ? sites[i].patched : sites[i].stock;
+        assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
     uint32_t prev_writes = g_mock_hires.write_calls;
@@ -3559,7 +3561,8 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(ctx.mode == ZVP_HIRES_MODE_49K_100M);
     assert(ctx.last_written == 3u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = (i == 7u || i == 8u || i == 9u) ? sites[i].stock : sites[i].patched;
+        const uint8_t *exp = (i < ZVP_HIRES_CORE_SITE_COUNT && i != 7u && i != 8u && i != 9u)
+            ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
@@ -3640,6 +3643,42 @@ static void test_hires_49k_oversample_and_guards(void)
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
+    /* 4.8 全幅合并采样 HD 8-bit 4:2:0 提码率 (100M/150M/200M)：仅改 HD rows 12/13/14 (6 处)，不碰 4K/SSYC/IMOLA */
+    static const uint8_t hd_l51_420[6] = { 0x64u, 0x33u, 0x01u, 0x00u, 0x05u, 0x07u };
+    static const uint8_t hd_w150[20] = {
+        0x9Cu, 0xB0u, 0x22u, 0x00u, 0x07u, 0x00u, 0x00u, 0x00u, 0x85u, 0x47u, 0x00u, 0x00u,
+        0x05u, 0x00u, 0x00u, 0x00u, 0x2Eu, 0xA6u, 0x04u, 0x00u
+    };
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_HD_8B_420_150M) == 0);
+    assert(zvp_hires_is_hd_mode(ctx.mode));
+    assert(ctx.last_written == 6u);
+    for (uint32_t i = 0u; i < 17u; i++) {
+        assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
+    }
+    assert(memcmp(g_mock_hires.site_buf[17], hd_l51_420, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[18], hd_w150, 20u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[19], sites[19].stock, 6u) == 0);
+
+    /* 4.9 切到 HD 10-bit 4:2:2 50M (全 32 位点全数切换：SSYC HD + VFX/APL0/IMOLA + HD W50 + 4K W100 联动) */
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_HD_10B_422_50M) == 0);
+    assert(ctx.mode == ZVP_HIRES_MODE_HD_10B_422_50M);
+    assert(memcmp(g_mock_hires.site_buf[11], sites[11].patched, 4u) == 0); /* 0x295 -> 0x2d9 */
+    assert(memcmp(g_mock_hires.site_buf[12], sites[12].patched, 1u) == 0); /* comp 1 -> 0 */
+    assert(memcmp(g_mock_hires.site_buf[18], sites[18].stock, 20u) == 0);  /* HD 保持 50M */
+    assert(memcmp(g_mock_hires.site_buf[26], sites[26].patched, 6u) == 0); /* 4K row 1 同步 10b422 */
+
+    /* 4.10 切到 HD 8-bit 4:2:2 200M 再直接切回 4.9K 10-bit 150M，校验 HD 与 SSYC .bss 还原 */
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_HD_8B_422_200M) == 0);
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_150M) == 0);
+    assert(zvp_hires_is_49k_mode(ctx.mode));
+    for (uint32_t i = 11u; i < cnt; i++) {
+        assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
+    }
+    assert(zvp_hires_shutdown(&ctx) == 0);
+    for (uint32_t i = 0u; i < cnt; i++) {
+        assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
+    }
+
     /* 5. 中途写入失败（第 5 号位点写失败）：自动全量回滚已改写的 0..4 位点至原厂字节 */
     mock_hires_reset();
     g_mock_hires.fail_write_site = 5;
@@ -3651,6 +3690,18 @@ static void test_hires_49k_oversample_and_guards(void)
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
+
+    /* 6. 索尼原生录制规格自动联动推导 */
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_OFF) == ZVP_MOVIE_SPEC_STOCK);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_49K_150M, ZVP_OPENGATE_MODE_OFF) == ZVP_MOVIE_SPEC_4K_30P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_49K_4K_150M, ZVP_OPENGATE_MODE_OFF) == ZVP_MOVIE_SPEC_4K_30P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_HD_10B_422_150M, ZVP_OPENGATE_MODE_BINNING_24P) == ZVP_MOVIE_SPEC_HD_24P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_HD_8B_420_100M, ZVP_OPENGATE_MODE_BINNING_30P) == ZVP_MOVIE_SPEC_HD_30P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_BINNING_24P) == ZVP_MOVIE_SPEC_HD_24P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_2K_FULL_24P) == ZVP_MOVIE_SPEC_HD_24P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_2K_FULL_30P) == ZVP_MOVIE_SPEC_HD_30P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_51K_32) == ZVP_MOVIE_SPEC_4K_30P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_HD_8B_422_50M, ZVP_OPENGATE_MODE_OFF) == ZVP_MOVIE_SPEC_HD_30P);
 }
 
 typedef struct mock_og_mem {
@@ -3732,6 +3783,9 @@ static void test_opengate_32_modes_and_guards(void)
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(sites[i].pa >= ZVP_OPENGATE_AVCAM_PA_BASE);
         assert(sites[i].len == 2u || sites[i].len == 4u);
+        assert((sites[i].pa & (sites[i].len - 1u)) == 0u);
+        assert((sites[i].pa >> 12) == ((sites[i].pa + sites[i].len - 1u) >> 12));
+        assert(memcmp(sites[i].stock, sites[i].patched, sites[i].len) != 0);
     }
 
     mock_og_reset();
@@ -3767,15 +3821,15 @@ static void test_opengate_32_modes_and_guards(void)
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 4. 切换到全幅 2K 24p：追加写入 Mode 10 13 位点 + Timing 4 位点 = 17 处变化 */
+    /* 4. 切换到全幅 2K 24p：追加写入 Mode 10 (13) + Timing (4) + Uncrop (20) + M10 Aspect (1) = 38 处变化 */
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_24P) == 0);
     assert(ctx.mode == ZVP_OPENGATE_MODE_2K_FULL_24P);
-    assert(ctx.last_written == 17u);
+    assert(ctx.last_written == 38u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].patched, sites[i].len) == 0);
     }
 
-    /* 5. 从 2K 24p 切至 2K 25/30p：仅恢复 Group C (4 处 Timing)，保持 Exl+Mode10 */
+    /* 5. 从 2K 24p 切至 2K 25/30p：仅恢复 Group C (4 处 Timing)，保持 Exl+Mode10+Uncrop+M10 Aspect */
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_30P) == 0);
     assert(ctx.mode == ZVP_OPENGATE_MODE_2K_FULL_30P);
     assert(ctx.last_written == 4u);
@@ -3784,7 +3838,31 @@ static void test_opengate_32_modes_and_guards(void)
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 6. 写入中途失败必须精确回滚至前一个有效状态 (2K 30p) */
+    /* 6. 从 2K 30p 切至 合并采样 24p：恢复 Exl(4) + M10 Aspect(1) 回 16:9，并开启 Timing24p(4) = 9 处 */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_24P);
+    assert(ctx.last_written == 9u);
+    for (uint32_t i = 0u; i < cnt; i++) {
+        bool active = (sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
+                       sites[i].group == ZVP_OPENGATE_GRP_TIMING24P ||
+                       sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
+        const uint8_t *exp = active ? sites[i].patched : sites[i].stock;
+        assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
+    }
+
+    /* 7. 从 合并采样 24p 切至 合并采样 25/30p：仅恢复 Timing24p(4)，其余保持 */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_30P) == 0);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
+    assert(ctx.last_written == 4u);
+    for (uint32_t i = 0u; i < cnt; i++) {
+        bool active = (sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
+                       sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
+        const uint8_t *exp = active ? sites[i].patched : sites[i].stock;
+        assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
+    }
+
+    /* 8. 从 OFF 直接开启 合并采样 24p (13+4+20 = 37 处)，并验证写失败精确回滚至前一个有效状态 (2K 30p) */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_30P) == 0);
     g_mock_og.fail_write_site = 18;
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
@@ -3795,15 +3873,20 @@ static void test_opengate_32_modes_and_guards(void)
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 7. shutdown 完整还原所有 21 个位点回原厂 16:9，且写失败时返回负值 */
+    /* 9. shutdown 完整还原所有 42 个位点回原厂 16:9，且写失败时返回负值 */
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
     assert(!zvp_opengate_is_enabled(&ctx));
     assert(ctx.last_err == ZVP_OPENGATE_ERR_NONE);
-    assert(ctx.last_written == 17u);
+    assert(ctx.last_written == 38u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
+
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
+    assert(ctx.last_written == 37u);
+    assert(zvp_opengate_shutdown(&ctx) == 0);
+    assert(ctx.last_written == 37u);
 
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_51K_32) == 0);
     g_mock_og.fail_write_site = 1;

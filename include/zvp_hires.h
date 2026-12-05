@@ -12,19 +12,18 @@ extern "C" {
 /* ============================================================================
  * ZV-E10 4.9K 超采 1080p + 10-bit 4:2:2 + 147M RAM-only 控制模块
  *
- * 工作原理：
+ * 1. 4.9K 超采模式 (ZVP_HIRES_MODE_49K_*):
  *   在相机处于 XAVC S 4K 30p (29.97p, 100M) 档位时，前端保持 4.9K (4896x2760)
- *   无合并读出，仅对 av-cam.bin 内存映像的 11 个核对位点执行可逆热切换：
- *   1. SSYC 0x2d7 缓存池设为未压缩 (comp=0) + Sequence_Movie 跳过 APL0；
- *   2. 触发原厂 1920x1080 自动钳位并切换 VFX 传输为未压缩 UYVY 4:2:2；
- *   3. IMOLA 编码器输入改为交错 UYVY 且 InputBufferWidth 翻倍 (3840)；
- *   4. config_start_param_avc 4K 30p 100M 行及其副表切换为 High 4:2:2 10-bit，
- *      同时把目标/峰值码率提升至 145.5M / 150M（实录 ~147 Mbps）。
+ *   无合并读出，将 4K 编码管线切换为 1080p 8/10-bit 4:2:2 (100/150/200M) 或 4K 150M。
+ * 2. 全幅合并采样 HD 模式 (ZVP_HIRES_MODE_HD_*):
+ *   配合 zvp_opengate (Mode 10 3x3 全幅 16:9 合并采样) 在相机 XAVC S HD 24p/25p/30p
+ *   档位下运行：支持 8-bit 4:2:0 (50/100/150/200M，机内直接回放) 与 8/10-bit 4:2:2
+ *   (50/100/150/200M，未压缩 UYVY 直通 IMOLA + 4K 同步防误录)。
  *
  * 安全约束：
  *   - 每次写入前均强制校验 av-cam.bin ORIL v4 头与 .data VA/Size 指纹；
- *   - 全位点只读 preflight：任一位点既非原厂字节也非目标字节即刻中止；
- *   - 写入后逐字节回读核验，任一位点失败自动回滚全部位点至原厂字节；
+ *   - 全位点只读 preflight：任一位点既非原厂字节也非合法目标字节即刻中止；
+ *   - 写入后逐字节回读核验，任一位点失败自动回滚至写入前状态或原厂字节；
  *   - 关闭 (OFF) 与全量复位时 100% 字节级还原，不写入任何机身闪存。
  * ========================================================================== */
 
@@ -35,7 +34,8 @@ extern "C" {
 #define ZVP_HIRES_ORIL_DATA_VA    0x64560700u /* ZV-E10 2.02/2.03 av-cam.bin */
 #define ZVP_HIRES_ORIL_DATA_SZ    0x000D7A20u
 
-#define ZVP_HIRES_SITE_COUNT      11u
+#define ZVP_HIRES_SITE_COUNT      32u
+#define ZVP_HIRES_CORE_SITE_COUNT 11u
 #define ZVP_HIRES_MAX_SITE_BYTES  26u
 
 typedef enum {
@@ -47,6 +47,18 @@ typedef enum {
     ZVP_HIRES_MODE_49K_8B_100M = 5,
     ZVP_HIRES_MODE_49K_8B_150M = 6,
     ZVP_HIRES_MODE_49K_8B_200M = 7,
+    /* 全幅合并采样 HD 档位 (rows 12/13/14: 29.97p / 25p / 23.98p) */
+    ZVP_HIRES_MODE_HD_8B_420_100M = 8,
+    ZVP_HIRES_MODE_HD_8B_420_150M = 9,
+    ZVP_HIRES_MODE_HD_8B_420_200M = 10,
+    ZVP_HIRES_MODE_HD_8B_422_50M  = 11,
+    ZVP_HIRES_MODE_HD_8B_422_100M = 12,
+    ZVP_HIRES_MODE_HD_8B_422_150M = 13,
+    ZVP_HIRES_MODE_HD_8B_422_200M = 14,
+    ZVP_HIRES_MODE_HD_10B_422_50M  = 15,
+    ZVP_HIRES_MODE_HD_10B_422_100M = 16,
+    ZVP_HIRES_MODE_HD_10B_422_150M = 17,
+    ZVP_HIRES_MODE_HD_10B_422_200M = 18,
     ZVP_HIRES_MODE_COUNT
 } zvp_hires_mode_t;
 
@@ -111,6 +123,28 @@ static inline bool zvp_hires_is_enabled(const zvp_hires_ctx_t *ctx)
 {
     return ctx && ctx->mode != ZVP_HIRES_MODE_OFF;
 }
+
+static inline bool zvp_hires_is_49k_mode(zvp_hires_mode_t mode)
+{
+    return mode >= ZVP_HIRES_MODE_49K_100M && mode <= ZVP_HIRES_MODE_49K_8B_200M;
+}
+
+static inline bool zvp_hires_is_hd_mode(zvp_hires_mode_t mode)
+{
+    return mode >= ZVP_HIRES_MODE_HD_8B_420_100M && mode <= ZVP_HIRES_MODE_HD_10B_422_200M;
+}
+
+typedef enum {
+    ZVP_MOVIE_SPEC_STOCK = 0,
+    ZVP_MOVIE_SPEC_4K_30P = 1, /* XAVC S 4K: NTSC 30p 100M / PAL 25p 100M */
+    ZVP_MOVIE_SPEC_HD_24P = 2, /* XAVC S HD: 24p 50M */
+    ZVP_MOVIE_SPEC_HD_30P = 3  /* XAVC S HD: NTSC 30p 50M / PAL 25p 50M */
+} zvp_movie_spec_t;
+
+/**
+ * @brief 根据超采与 Open Gate 组合模式，推导索尼机身应同步切换的原厂录制规格。
+ */
+zvp_movie_spec_t zvp_hires_required_movie_spec(uint8_t hires_mode, uint8_t og_mode);
 
 #ifdef __cplusplus
 }

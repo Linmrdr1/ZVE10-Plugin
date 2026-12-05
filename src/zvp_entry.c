@@ -497,6 +497,8 @@ static int zvp_runtime_full_reset_cb(void *user_data)
     int craw_rc  = zvp_craw_shutdown(&rt->craw);
     int hires_rc = zvp_hires_shutdown(&rt->hires);
     int og_rc    = zvp_opengate_shutdown(&rt->opengate);
+    (void)zvp_bridge_restore_movie_rec_snapshot();
+    rt->movie_sync_rc = 0;
     zvp_aspect_reset_defaults(&rt->aspect);
     rt->aspect_hw_dirty = true;
     zvp_input_set_c1_mode(&rt->input, ZVP_C1_MODE_SHORT_EXCLUSIVE);
