@@ -2727,6 +2727,16 @@ static void test_color_cal_multi_brightness(void)
     assert(ctx.preset_idx == ZVP_CAL_PRESET_HIGH_CONTRAST);
     assert(ctx.params.vals[ZVP_CAL_PARAM_CONTRAST] == 12);
 
+    /* 5.5 模拟 VPH 主循环并发清零吞掉单次 toggle_compare/step_param 脏位：80ms 后 tick 应自动补触发并重归 0 轮询 */
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx, 1520u); /* 未到 +80ms（1500+80=1580），不提前补刷 */
+    assert(g_mock_src_dirty_flag == 0u);
+    zvp_color_cal_tick(&ctx, 1590u); /* 到期触发一次有界补刷，重新置位 dirty_flag=1 */
+    assert(g_mock_src_dirty_flag == 1u);
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx, 1700u); /* 补刷完成后已回归零轮询，不再重复置位 */
+    assert(g_mock_src_dirty_flag == 0u);
+
     /* 6. 持久化落盘 + 新实例开机按原厂当时亮度 (-2) 自动加载 -2 专属参数 */
     assert(zvp_color_cal_flush_cfg(&ctx) == 0);
     g_mock_hw_bright = ZVP_CAL_BRIGHT_M2;

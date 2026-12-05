@@ -157,6 +157,8 @@ typedef struct zvp_color_cal_ctx {
     /* 最近一次成功下发到 Slot 0 的目标包，用于防覆盖指纹比对 */
     zvp_cal_hw_payload_t applied_slot0;
     bool                 has_applied;
+    bool                 settle_pending;
+    uint64_t             settle_due_ms;
 
     /* av-cam.bin .data 段 16 对活跃源模板备份与固化状态 */
     bool                 src_probed;

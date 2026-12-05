@@ -14,6 +14,7 @@ _Static_assert(sizeof(zvp_cal_cfg_disk_t) == 88, "zvp_cal_cfg_disk_t must be 88 
 
 #define ZVP_CAL_CFG_SAVE_DEBOUNCE_MS   600u
 #define ZVP_CAL_BOOT_RETRY_MS          500u
+#define ZVP_CAL_SETTLE_DELAY_MS         80u
 
 typedef struct zvp_cal_bright_label_info {
     const char *full_name;
@@ -508,6 +509,11 @@ static void sync_source_templates(zvp_color_cal_ctx_t *ctx, bool apply_cal)
         } else {
             pay = ctx->src_factory[i];
         }
+        if (ctx->has_applied && ctx->src_patched == apply_cal &&
+            memcmp(&ctx->src_applied[i], &pay, sizeof(pay)) == 0) {
+            ok_cnt++;
+            continue;
+        }
         if (write_hw_payload_at(&ctx->ops, s_vph_src_pairs[i].mtx_pa,
                                 s_vph_src_pairs[i].lut_pa, &pay) == 0) {
             ctx->src_applied[i] = pay;
@@ -626,7 +632,7 @@ int zvp_color_cal_capture_factory(zvp_color_cal_ctx_t *ctx)
     return rc;
 }
 
-static int apply_internal(zvp_color_cal_ctx_t *ctx)
+static int apply_internal(zvp_color_cal_ctx_t *ctx, uint64_t now_ms)
 {
     if (!ctx) {
         return -EINVAL;
@@ -645,7 +651,6 @@ static int apply_internal(zvp_color_cal_ctx_t *ctx)
 
     sync_active_profile_to_ctx(ctx);
     bool apply_cal = (ctx->enabled && !ctx->compare_original);
-    sync_source_templates(ctx, apply_cal);
 
     zvp_cal_hw_payload_t base_pay;
     resolve_active_base_payload(ctx, &base_pay);
@@ -658,10 +663,15 @@ static int apply_internal(zvp_color_cal_ctx_t *ctx)
     }
 
     int rc = write_slot0_and_trigger(&ctx->ops, &target);
+    /* 先更新 Slot0 并触发脏标，再同步源模板，缩短与 VPH 主循环的竞态窗口 */
+    sync_source_templates(ctx, apply_cal);
     ctx->last_apply_rc = rc;
     if (rc == 0) {
         ctx->applied_slot0 = target;
         ctx->has_applied = true;
+        /* 单次短延迟写补刷：防止与 VPH 主循环清脏标并发吞触发，不增加稳态读轮询 */
+        ctx->settle_pending = true;
+        ctx->settle_due_ms = (now_ms > 0u) ? (now_ms + ZVP_CAL_SETTLE_DELAY_MS) : 0u;
         const char *blbl = zvp_cal_bright_label(ctx->active_bright, true);
         if (!ctx->enabled) {
             snprintf(ctx->last_msg, sizeof(ctx->last_msg),
@@ -788,7 +798,7 @@ int zvp_color_cal_boot_activate(zvp_color_cal_ctx_t *ctx)
     ctx->cfg_dirty_ms = 0u;
 
     if (ctx->enabled) {
-        return apply_internal(ctx);
+        return apply_internal(ctx, 0u);
     }
     snprintf(ctx->last_msg, sizeof(ctx->last_msg), "%s",
              ZVP_TR("已读取配置 · 当前未开启", "Cfg loaded · Currently OFF", "Đã nạp cấu hình · Đang tắt"));
@@ -800,7 +810,7 @@ int zvp_color_cal_apply(zvp_color_cal_ctx_t *ctx, bool persist_cfg, uint64_t now
     if (!ctx) {
         return -EINVAL;
     }
-    int rc = apply_internal(ctx);
+    int rc = apply_internal(ctx, now_ms);
     if (persist_cfg) {
         ctx->cfg_dirty = true;
         ctx->cfg_dirty_ms = now_ms;
@@ -817,7 +827,7 @@ int zvp_color_cal_set_enabled(zvp_color_cal_ctx_t *ctx, bool enable, bool persis
     if (!enable) {
         ctx->compare_original = false;
     }
-    int rc = apply_internal(ctx);
+    int rc = apply_internal(ctx, now_ms);
     if (persist_cfg) {
         ctx->cfg_dirty = true;
         ctx->cfg_dirty_ms = now_ms;
@@ -828,7 +838,6 @@ int zvp_color_cal_set_enabled(zvp_color_cal_ctx_t *ctx, bool enable, bool persis
 
 int zvp_color_cal_toggle_compare(zvp_color_cal_ctx_t *ctx, uint64_t now_ms)
 {
-    (void)now_ms;
     if (!ctx) {
         return -EINVAL;
     }
@@ -841,7 +850,7 @@ int zvp_color_cal_toggle_compare(zvp_color_cal_ctx_t *ctx, uint64_t now_ms)
     } else {
         ctx->compare_original = !ctx->compare_original;
     }
-    return apply_internal(ctx);
+    return apply_internal(ctx, now_ms);
 }
 
 int zvp_color_cal_select_preset(zvp_color_cal_ctx_t *ctx, uint8_t preset_idx, bool persist_cfg, uint64_t now_ms)
@@ -856,7 +865,7 @@ int zvp_color_cal_select_preset(zvp_color_cal_ctx_t *ctx, uint8_t preset_idx, bo
     save_ctx_to_active_profile(ctx);
     ctx->enabled = true;
     ctx->compare_original = false;
-    int rc = apply_internal(ctx);
+    int rc = apply_internal(ctx, now_ms);
     if (persist_cfg) {
         ctx->cfg_dirty = true;
         ctx->cfg_dirty_ms = now_ms;
@@ -886,7 +895,7 @@ int zvp_color_cal_select_bright(zvp_color_cal_ctx_t *ctx, uint8_t level, bool se
     ctx->compare_original = false;
     int rc = 0;
     if (ctx->enabled || ctx->factory_captured) {
-        rc = apply_internal(ctx);
+        rc = apply_internal(ctx, now_ms);
     } else {
         snprintf(ctx->last_msg, sizeof(ctx->last_msg),
                  ZVP_TR("亮度已切至 %s · 校色未开启", "Bright %s · Cal OFF", "Sáng %s · Tắt cân màu"),
@@ -926,7 +935,7 @@ bool zvp_color_cal_sync_external_bright(zvp_color_cal_ctx_t *ctx, uint64_t now_m
     ctx->cfg_dirty = true;
     ctx->cfg_dirty_ms = now_ms;
     if (ctx->enabled && !ctx->compare_original && ctx->factory_captured) {
-        if (apply_internal(ctx) == 0) {
+        if (apply_internal(ctx, now_ms) == 0) {
             ctx->reapply_count++;
         }
     }
@@ -945,7 +954,7 @@ int zvp_color_cal_step_param(zvp_color_cal_ctx_t *ctx, zvp_cal_param_t param, in
     ctx->compare_original = false;
     ctx->cfg_dirty = true;
     ctx->cfg_dirty_ms = now_ms;
-    return apply_internal(ctx);
+    return apply_internal(ctx, now_ms);
 }
 
 int zvp_color_cal_reset_params(zvp_color_cal_ctx_t *ctx, bool persist_cfg, uint64_t now_ms)
@@ -957,7 +966,7 @@ int zvp_color_cal_reset_params(zvp_color_cal_ctx_t *ctx, bool persist_cfg, uint6
     ctx->preset_idx = ZVP_CAL_PRESET_CUSTOM;
     save_ctx_to_active_profile(ctx);
     ctx->compare_original = false;
-    int rc = apply_internal(ctx);
+    int rc = apply_internal(ctx, now_ms);
     if (persist_cfg) {
         ctx->cfg_dirty = true;
         ctx->cfg_dirty_ms = now_ms;
@@ -979,7 +988,7 @@ int zvp_color_cal_verify_once(zvp_color_cal_ctx_t *ctx)
         return 1;
     }
     if (!ctx->factory_captured || !ctx->has_applied) {
-        int rc = apply_internal(ctx);
+        int rc = apply_internal(ctx, 0u);
         if (rc == 0) {
             ctx->reapply_count++;
             return 1;
@@ -1046,6 +1055,16 @@ void zvp_color_cal_tick(zvp_color_cal_ctx_t *ctx, uint64_t now_ms)
         (void)zvp_color_cal_flush_cfg(ctx);
     }
 
+    if (ctx->settle_pending && ctx->has_applied) {
+        if (ctx->settle_due_ms == 0u) {
+            ctx->settle_due_ms = now_ms + ZVP_CAL_SETTLE_DELAY_MS;
+        } else if (now_ms >= ctx->settle_due_ms) {
+            (void)write_slot0_and_trigger(&ctx->ops, &ctx->applied_slot0);
+            ctx->settle_pending = false;
+            ctx->settle_due_ms = 0u;
+        }
+    }
+
     bool need_hw_br = (!ctx->has_hw_bright && ctx->ops.get_bright_level != NULL && ctx->bright_probe_tries < 20u);
     bool need_vph = (ctx->enabled && !ctx->compare_original &&
                      (!ctx->factory_captured || !ctx->has_applied));
@@ -1061,7 +1080,7 @@ void zvp_color_cal_tick(zvp_color_cal_ctx_t *ctx, uint64_t now_ms)
             }
             if (ctx->enabled && !ctx->compare_original &&
                 (!ctx->factory_captured || !ctx->has_applied)) {
-                if (apply_internal(ctx) == 0) {
+                if (apply_internal(ctx, now_ms) == 0) {
                     ctx->reapply_count++;
                 }
             }
@@ -1106,6 +1125,8 @@ int zvp_color_cal_shutdown_reset(zvp_color_cal_ctx_t *ctx, bool delete_cfg)
     ctx->enabled = false;
     ctx->compare_original = false;
     ctx->cfg_dirty = false;
+    ctx->settle_pending = false;
+    ctx->settle_due_ms = 0u;
     ctx->last_retry_ms = 0u;
     ctx->reapply_count = 0u;
     reset_all_profiles(ctx);
