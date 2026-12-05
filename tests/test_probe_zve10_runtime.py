@@ -241,6 +241,94 @@ class ProbeRuntimeTests(unittest.TestCase):
             ],
         )
 
+    def test_camtool_203_jiritsu_channel_routing_and_health(self) -> None:
+        camtool_dir = os.path.join(REPO_ROOT, "third_party", "camtool")
+        pmca_root = os.path.join(REPO_ROOT, "third_party", "pmca")
+        self.assertTrue(os.path.isdir(os.path.join(pmca_root, "pmca")))
+        env_backup = os.environ.get("PMCA_ROOT")
+        os.environ["PMCA_ROOT"] = pmca_root
+        if camtool_dir not in sys.path:
+            sys.path.insert(0, camtool_dir)
+        try:
+            # 用 mock usb 模块确保离线测试不依赖物理 libusb 后端，仅覆盖真实业务逻辑
+            import types
+            fake_usb = types.ModuleType("usb")
+            fake_usb.core = mock.MagicMock()
+            fake_usb.util = mock.MagicMock()
+            fake_usb.backend = types.ModuleType("usb.backend")
+            fake_usb.backend.libusb1 = mock.MagicMock()
+            fake_libusb_pkg = types.ModuleType("libusb_package")
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "usb": fake_usb,
+                    "usb.core": fake_usb.core,
+                    "usb.util": fake_usb.util,
+                    "usb.backend": fake_usb.backend,
+                    "usb.backend.libusb1": fake_usb.backend.libusb1,
+                    "libusb_package": fake_libusb_pkg,
+                },
+            ):
+                import importlib
+                jl = importlib.import_module("jiritsu_lib")
+                cam = importlib.import_module("cam")
+
+                # 1. 2.03 下 GET_VERSION 返回 0x10000006 应判定 health=True，不再被 0xff01 拦死
+                fake_j = mock.MagicMock()
+                fake_j.jiritsu.return_value = (0x10000006, b"")
+                fake_j.file_read.return_value = (128, b"")
+                self.assertTrue(jl.health(fake_j))
+                fake_j.file_read.assert_not_called()
+
+                # 2. /tmp/jiritsu/ 路径读写在 cam.py 中全部走 0x40，不再走 0xff01
+                fake_j.reset_mock()
+                fake_j.read_file.return_value = (0, b"hello-203")
+                fake_j.write_file.return_value = (0, b"")
+                with mock.patch.object(cam, "C", return_value=fake_j):
+                    self.assertEqual(cam.read("/tmp/jiritsu/out.txt"), (1, b"hello-203"))
+                    self.assertEqual(cam.write("/tmp/jiritsu/run.sh", b"echo ok\n"), (1, b""))
+                    fake_j.file_read.assert_not_called()
+                    fake_j.file_write.assert_not_called()
+
+                    # ensure_mount 在缺少 tmmc.jit (0x10000006) 但目录可写删时应直接返回 True
+                    fake_j.read_file.return_value = (0x10000006, b"")
+                    fake_j.write_file.return_value = (0, b"")
+                    fake_j.delete_file.return_value = (0, b"")
+                    self.assertTrue(cam.ensure_mount())
+
+                    # sh() 若写 run.sh 失败应立即返回 -1，而不是等待超时
+                    fake_j.write_file.return_value = (0x10000004, b"")
+                    code, msg = cam.sh("echo ok", timeout=5.0)
+                    self.assertEqual(code, -1)
+                    self.assertIn("命令脚本写入失败", msg)
+
+                # 3. 054C:0336 缺驱动时应明确提示 0336 而非写死 0D95
+                with mock.patch.object(jl, "present", return_value=[jl.SVC_PID]), \
+                     mock.patch.object(jl, "probe_usb_state", return_value="no_driver"):
+                    self.assertIsNone(jl.connect_hardened(attempts=1, verbose=False))
+                    self.assertIn("0336", jl.LAST_ERROR)
+
+                # 4. 切服务模式后退回 0x0994 时应提示检查 054C:0336 驱动而非只提示菜单模式
+                with mock.patch.object(
+                    jl, "present", side_effect=[[jl.MSC_PID], []]
+                ), mock.patch.object(
+                    jl, "probe_usb_state", return_value="ok"
+                ), mock.patch.object(
+                    jl, "connect", return_value=None
+                ), mock.patch.object(
+                    jl, "reset_devices", return_value=[]
+                ), mock.patch.object(
+                    jl, "scan_sony", return_value=[0x0994]
+                ):
+                    self.assertIsNone(jl.connect_hardened(attempts=2, verbose=False))
+                    self.assertIn("0336", jl.LAST_ERROR)
+                    self.assertIn("0x0994", jl.LAST_ERROR)
+        finally:
+            if env_backup is None:
+                os.environ.pop("PMCA_ROOT", None)
+            else:
+                os.environ["PMCA_ROOT"] = env_backup
+
 
 if __name__ == "__main__":
     unittest.main()

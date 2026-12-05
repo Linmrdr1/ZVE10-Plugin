@@ -165,11 +165,12 @@ def print_usb_diagnostics(output_text: str) -> None:
     low = output_text.lower()
     print("\n[USB / 驱动排查指引]")
     if "0x0994" in low or "0994" in low or "mtp" in low or "pc" in low:
-        print("  - 检测到相机可能处于 MTP / PC遥控 (0x0994) 等非大容量存储模式：请在相机 MENU -> 网络/设置 -> USB连接 中切为 [大容量存储 (Mass Storage)]。")
+        print("  - 若相机当前是 MTP / PC遥控 (0x0994) 模式：请在相机 MENU -> 网络/设置 -> USB连接 中切为 [大容量存储 (Mass Storage)]。")
+        print("  - 注意：若相机本来就是大容量存储，只是在切入服务模式约 60 秒后退回 0x0994，通常是 Windows 尚未给 054C:0336 安装 libusbK 驱动所致。")
     print("  - 确认 ZV-E10 已开机、USB 模式为 [大容量存储]，且相机屏幕显示「请检查所连接的设备」时切勿拔线。")
     print("  - Windows 用户请确认以下两个 USB PID 均已在 Zadig 中安装 libusbK 驱动（可勾选 Options -> List All Devices 查看）：")
     print("      1) Sony MSC 大容量存储模式: VID 054C / PID 0D95")
-    print("      2) Sony 服务模式 (Senser):   VID 054C / PID 0336  <-- 切入服务模式后常会切到此 PID，若尚未装 libusbK 会报找不到设备或超时")
+    print("      2) Sony 服务模式 (Senser):   VID 054C / PID 0336  <-- 切入服务模式后常会切到此 PID，若尚未装 libusbK 会报找不到设备、超时或退回 0x0994")
     print("  - 若之前并发运行过 USB 命令导致通道卡死，请断电/重新插拔相机电池后再重试。")
 
 
@@ -281,8 +282,8 @@ def stage_push_file(local_path: str, remote_path: str, file_mode: str = "0644") 
 
     res_put = run_cam(["put", local_path, stage_remote], timeout=120.0)
     if res_put.returncode != 0:
-        # --reboot 后首次直接使用 put 时 /tmp/jiritsu 可能尚未挂载 (resp=130)，先通过 sh 触发挂载再重试一次
-        run_cam(["sh", "true"], timeout=20.0)
+        # --reboot 后首次直接使用 put 时 /tmp/jiritsu 可能尚未挂载，先通过 sh 触发挂载再重试一次
+        run_cam(["sh", "true"], timeout=60.0)
         res_put = run_cam(["put", local_path, stage_remote], timeout=120.0)
     if res_put.returncode != 0:
         raise RuntimeError(
@@ -299,13 +300,12 @@ def stage_push_file(local_path: str, remote_path: str, file_mode: str = "0644") 
         f"(cp {q_stage} {q_tmp} || (rm -f {q_tmp} {q_dst} && cp {q_stage} {q_tmp})) && "
         f"chmod {file_mode} {q_tmp} && "
         f"mv {q_tmp} {q_dst} && "
-        f"sync && "
         f"rm -f {q_stage} && "
         f"ls -l {q_dst}"
     )
-    res_mv = run_cam(["sh", install_cmd], timeout=60.0)
+    res_mv = run_cam(["sh", install_cmd], timeout=95.0)
     if res_mv.returncode != 0:
-        run_cam(["sh", f"rm -f {q_stage} {q_tmp}"], timeout=20.0)
+        run_cam(["sh", f"rm -f {q_stage} {q_tmp}"], timeout=60.0)
         raise RuntimeError(
             f"机端原子落位至 {remote_path} 失败:\n{res_mv.stdout}\n{res_mv.stderr}".strip()
         )
@@ -326,20 +326,20 @@ def stage_pull_bytes(remote_path: str) -> bytes:
     q_remote = shlex.quote(remote_path)
     q_stage = shlex.quote(stage_remote)
 
-    res_cp = run_cam(["sh", f"test -f {q_remote} && cp {q_remote} {q_stage}"], timeout=40.0)
+    res_cp = run_cam(["sh", f"test -f {q_remote} && cp {q_remote} {q_stage}"], timeout=65.0)
     if res_cp.returncode != 0:
         raise RuntimeError(f"远端复制 {remote_path} 失败:\n{res_cp.stdout}\n{res_cp.stderr}".strip())
 
     fd, local_tmp = tempfile.mkstemp(prefix="zvp_pull_", suffix=".bin")
     os.close(fd)
     try:
-        res_get = run_cam(["get", stage_remote, local_tmp], timeout=60.0)
+        res_get = run_cam(["get", stage_remote, local_tmp], timeout=90.0)
         if res_get.returncode != 0:
             raise RuntimeError(f"拉取 {stage_remote} 失败:\n{res_get.stdout}\n{res_get.stderr}".strip())
         with open(local_tmp, "rb") as f:
             return f.read()
     finally:
-        run_cam(["sh", f"rm -f {q_stage}"], timeout=20.0)
+        run_cam(["sh", f"rm -f {q_stage}"], timeout=60.0)
         try:
             os.remove(local_tmp)
         except OSError:
@@ -355,21 +355,21 @@ def probe_firmware_target_bytes() -> dict[str, object]:
         f"dd if={CAUTION_SO_PATH} bs=1 skip={CAUTION_EXPECT_OFFSET} count={len(CAUTION_EXPECT_BYTES)} 2>/dev/null) "
         f"> {q_stage}"
     )
-    res_dd = run_cam(["sh", slice_cmd], timeout=40.0)
+    res_dd = run_cam(["sh", slice_cmd], timeout=65.0)
     if res_dd.returncode != 0:
         raise RuntimeError(f"采集固件关键字节切片失败:\n{res_dd.stdout}\n{res_dd.stderr}".strip())
 
     fd, local_tmp = tempfile.mkstemp(prefix="zvp_slices_", suffix=".bin")
     os.close(fd)
     try:
-        res_get = run_cam(["get", stage_remote, local_tmp], timeout=40.0)
+        res_get = run_cam(["get", stage_remote, local_tmp], timeout=75.0)
         if res_get.returncode != 0:
             raise RuntimeError(f"读取切片失败:\n{res_get.stdout}\n{res_get.stderr}".strip())
         with open(local_tmp, "rb") as f:
             raw = f.read()
         return parse_firmware_probe_slices(raw)
     finally:
-        run_cam(["sh", f"rm -f {q_stage}"], timeout=20.0)
+        run_cam(["sh", f"rm -f {q_stage}"], timeout=60.0)
         try:
             os.remove(local_tmp)
         except OSError:
@@ -408,8 +408,8 @@ def run_verify_abi(so_path: str) -> int:
 def cmd_check() -> int:
     print("[1/3] 检查相机 USB / Jiritsu / Shell 通道状态...")
     try:
-        res_info = run_cam(["info"], timeout=35.0)
-        res_sh = run_cam(["sh", "echo ZVP_CAM_OK; uname -a"], timeout=35.0)
+        res_info = run_cam(["info"], timeout=65.0)
+        res_sh = run_cam(["sh", "echo ZVP_CAM_OK; uname -a"], timeout=65.0)
     except Exception as exc:
         print(f"[失败] 调用 cam.py 异常: {exc}")
         print_usb_diagnostics(str(exc))
@@ -441,7 +441,11 @@ def cmd_check() -> int:
         "if [ -n \"$PID\" ]; then "
         "  grep -E 'libObj\\.so|libNetService\\.so|CautionConfig\\.so|libbackup\\.so|libInfraFsys\\.so|libzve10plugin\\.so' /proc/$PID/maps || true; "
         "  echo '--- im.elf LD_PRELOAD env ---'; "
-        "  tr '\\0' '\\n' < /proc/$PID/environ 2>/dev/null | grep -E '^(LD_PRELOAD|LD_LIBRARY_PATH)=' || echo 'LD_PRELOAD=NONE'; "
+        "  if grep -q 'LD_PRELOAD=' /proc/$PID/environ 2>/dev/null; then "
+        "    (tr '\\0' '\\n' < /proc/$PID/environ 2>/dev/null || busybox tr '\\0' '\\n' < /proc/$PID/environ 2>/dev/null) | grep -E '^(LD_PRELOAD|LD_LIBRARY_PATH)=' || echo 'LD_PRELOAD=PRESENT'; "
+        "  else "
+        "    echo 'LD_PRELOAD=NONE'; "
+        "  fi; "
         "fi; "
         "echo '--- boot & warmboot state ---'; "
         "echo cmdline=$(cat /proc/cmdline 2>/dev/null || echo NONE); "
@@ -454,7 +458,7 @@ def cmd_check() -> int:
         "echo kemco_warm=$(grep -m1 '^warm\\.mode=' /setting/kemco.txt 2>/dev/null || echo NONE); "
         "df -h /tmp /setting /usr 2>/dev/null || true"
     )
-    res2 = run_cam(["sh", probe_sh], timeout=45.0)
+    res2 = run_cam(["sh", probe_sh], timeout=75.0)
     print(res2.stdout)
     if res2.returncode != 0 and res2.stderr.strip():
         print(res2.stderr)
@@ -503,7 +507,7 @@ def cmd_preload_status() -> int:
         "  grep 'libzve10plugin\\.so' /proc/$PID/maps || echo 'LOADED_IN_IM=NO'; "
         "fi"
     )
-    res = run_cam(["sh", status_sh], timeout=40.0)
+    res = run_cam(["sh", status_sh], timeout=65.0)
     print(res.stdout.strip())
     if res.returncode != 0:
         print(res.stderr)
@@ -545,7 +549,6 @@ def _build_remote_cleanup_cmd(clear_unmapped_target: bool = True) -> str:
             "fi",
         ])
     lines.extend([
-        "sync",
         "echo \"CLEANED:${REMOVED:- NONE}\"",
         "echo \"TARGET_MAPPED=$IN_USE\"",
         "df -h /log /tmp 2>/dev/null || true",
@@ -555,7 +558,7 @@ def _build_remote_cleanup_cmd(clear_unmapped_target: bool = True) -> str:
 
 def cleanup_remote_artifacts(clear_unmapped_target: bool = True) -> subprocess.CompletedProcess:
     """清理相机端历史旧插件、临时残留与所有插件日志。"""
-    res = run_cam(["sh", _build_remote_cleanup_cmd(clear_unmapped_target=clear_unmapped_target)], timeout=30.0)
+    res = run_cam(["sh", _build_remote_cleanup_cmd(clear_unmapped_target=clear_unmapped_target)], timeout=65.0)
     if res.returncode != 0:
         raise RuntimeError(f"机端清理旧文件/日志失败:\n{res.stdout}\n{res.stderr}".strip())
     return res
@@ -564,7 +567,7 @@ def cleanup_remote_artifacts(clear_unmapped_target: bool = True) -> subprocess.C
 def cleanup_remote_logs() -> subprocess.CompletedProcess:
     """仅清理相机端全部插件日志（用于推送落位后清除窗口期残留旧日志）。"""
     paths = " ".join(shlex.quote(p) for p in REMOTE_LOG_PATHS)
-    res = run_cam(["sh", f"rm -f {paths}; sync"], timeout=20.0)
+    res = run_cam(["sh", f"rm -f {paths}"], timeout=55.0)
     if res.returncode != 0:
         raise RuntimeError(f"清理机端日志失败:\n{res.stdout}\n{res.stderr}".strip())
     return res
@@ -618,7 +621,7 @@ def cmd_stage_tmp(so_path: str) -> int:
 
 
 def cmd_logs() -> int:
-    res = run_cam(["sh", f"cat {REMOTE_LOG_PATH} 2>/dev/null || echo NO_LOG"], timeout=35.0)
+    res = run_cam(["sh", f"cat {REMOTE_LOG_PATH} 2>/dev/null || echo NO_LOG"], timeout=65.0)
     out = res.stdout.strip()
     print(out)
     if "NO_LOG" in out:
@@ -631,7 +634,7 @@ def cmd_logs() -> int:
 
 def cmd_enable_preload() -> int:
     print(f"启用原生 preload 引导 (change_mode.sh p {REMOTE_PRELOAD_VAL})...")
-    res = run_cam(["sh", f"change_mode.sh p {REMOTE_PRELOAD_VAL}"], timeout=40.0)
+    res = run_cam(["sh", f"change_mode.sh p {REMOTE_PRELOAD_VAL}"], timeout=65.0)
     print(res.stdout.strip())
     if res.returncode != 0:
         print(res.stderr)
@@ -639,7 +642,7 @@ def cmd_enable_preload() -> int:
 
     verify = run_cam(
         ["sh", "echo dmode=$(cat /setting/mode/dmode 2>/dev/null); echo preload=$(cat /setting/mode/preload 2>/dev/null); grep -m1 '^warm\\.mode=' /setting/kemco.txt 2>/dev/null || true"],
-        timeout=30.0,
+        timeout=60.0,
     )
     print(verify.stdout.strip())
     if "warm.mode=2" in verify.stdout:
@@ -655,7 +658,7 @@ def cmd_disable_preload() -> int:
     print("恢复原厂默认启动模式 (change_mode.sh 3) 并清空 preload...")
     res = run_cam(
         ["sh", "change_mode.sh 3; echo -n > /setting/mode/preload; sync; echo dmode=$(cat /setting/mode/dmode 2>/dev/null); echo preload=$(cat /setting/mode/preload 2>/dev/null)"],
-        timeout=40.0,
+        timeout=65.0,
     )
     print(res.stdout.strip())
     if res.returncode != 0:
@@ -726,7 +729,7 @@ def _switch_kemco_warm_mode(target_mode: str) -> int:
 
 def cmd_reset_boot_guard() -> int:
     print(f"正在清理 {REMOTE_BOOT_GUARD}...")
-    res = run_cam(["sh", f"rm -f {REMOTE_BOOT_GUARD} && ls -l {REMOTE_BOOT_GUARD} 2>/dev/null || echo BOOT_GUARD_CLEARED"], timeout=30.0)
+    res = run_cam(["sh", f"rm -f {REMOTE_BOOT_GUARD} && ls -l {REMOTE_BOOT_GUARD} 2>/dev/null || echo BOOT_GUARD_CLEARED"], timeout=60.0)
     print(res.stdout.strip())
     return res.returncode
 
