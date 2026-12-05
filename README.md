@@ -208,9 +208,14 @@ uv run python tools/probe_zve10_runtime.py --reboot
 # 7. 查看运行日志（若之前触发看门狗熔断可用 --reset-boot-guard 清理计数）
 uv run python tools/probe_zve10_runtime.py --logs
 
-# 8. 关闭注入并恢复原厂启动（随后 --reboot 重启生效；如改过冷启动可用 --restore-warmboot 恢复 warm.mode=2）
+# 8. 仅停用注入（保留 LUT/校色等私有配置），或彻底卸载并清除私有配置/看门狗/日志：
 uv run python tools/probe_zve10_runtime.py --disable-preload
+# 彻底卸载（若曾开启 5GHz Wi-Fi 或拨杆重映射，建议先在机内点「安全复位」或在 SD 卡放 ZVP_UNINSTALL 空文件重启一次以回滚原厂 Backup 键值）：
+uv run python tools/probe_zve10_runtime.py --uninstall
 uv run python tools/probe_zve10_runtime.py --restore-warmboot
+uv run python tools/probe_zve10_runtime.py --reboot
+# 若卸载前 .so 仍在运行映射，重启后再跑一次 --clean 即可删除 /log/libzve10plugin.so 本体：
+uv run python tools/probe_zve10_runtime.py --clean
 ```
 
 > **提示**：切勿同时并发运行多个 `camtool` / USB 命令，推送、重启与拉取日志请依次执行。

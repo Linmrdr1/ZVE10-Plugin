@@ -9,9 +9,10 @@ ZV-E10 真机运行时状态与安全安装/排错工具（兼容固件 2.02 / 2
 6. --enable-coldboot   先完整备份 /setting/kemco.txt 再安全将 warm.mode 切为 0（开启冷启动持久加载，约 1.1s 开机）并回读校验
 7. --restore-warmboot  将 /setting/kemco.txt 中的 warm.mode 恢复为原厂 2（暖启动镜像模式）并回读校验
 8. --disable-preload   恢复 /setting/mode 为原厂 3 并清空 preload
-9. --reset-boot-guard  清除 /tmp/zvp_boot_guard 看门狗计数器
-10. --reboot           重启相机（串行命令，避免并发）
-11. --logs             拉取 /log/zve10plugin.log 诊断日志
+9. --uninstall         彻底卸载：恢复 dmode=3/清空 preload 并清除插件私有配置、看门狗、日志与未映射 .so
+10. --reset-boot-guard 清除 /tmp/zvp_boot_guard 看门狗计数器
+11. --reboot           重启相机（串行命令，避免并发）
+12. --logs             拉取 /log/zve10plugin.log 诊断日志
 """
 from __future__ import annotations
 
@@ -75,6 +76,22 @@ REMOTE_STALE_GLOBS = (
     "/tmp/.*.zvp_tmp_*",
     "/log/*.zvp_tmp_*",
     "/tmp/*.zvp_tmp_*",
+)
+
+# 插件私有持久化配置文件与开关标记（均位于 /tmp 或 /setting，原厂出厂复位不会自动清除）
+REMOTE_CONFIG_PATHS = (
+    "/tmp/zvp_prefs.bin",
+    REMOTE_BOOT_GUARD,
+    "/setting/zvc/cal.cfg",
+    "/setting/zvp/zvp_color.cfg",
+    "/setting/zvp/zvp_looks.zplook",
+    "/tmp/ZVP_OFF",
+    "/tmp/ZVP_UNINSTALL",
+)
+
+REMOTE_CONFIG_DIRS = (
+    "/setting/zvc",
+    "/setting/zvp",
 )
 
 NETSVC_SO_PATH = "/usr/lib/libNetService.so"
@@ -526,9 +543,15 @@ def cmd_preload_status() -> int:
     return 0
 
 
-def _build_remote_cleanup_cmd(clear_unmapped_target: bool = True) -> str:
+def _build_remote_cleanup_cmd(
+    clear_unmapped_target: bool = True,
+    include_configs: bool = False,
+) -> str:
     """构造机端清理 POSIX sh 命令：移除旧插件、残留临时文件及全部日志；仅在未被 im.elf 映射时移除旧目标 .so。"""
-    fixed_paths = " ".join(shlex.quote(p) for p in (*REMOTE_LEGACY_SO_PATHS, *REMOTE_LOG_PATHS))
+    cleanup_paths = [*REMOTE_LEGACY_SO_PATHS, *REMOTE_LOG_PATHS]
+    if include_configs:
+        cleanup_paths.extend(REMOTE_CONFIG_PATHS)
+    fixed_paths = " ".join(shlex.quote(p) for p in cleanup_paths)
     glob_exprs = " ".join(REMOTE_STALE_GLOBS)
     q_dst = shlex.quote(REMOTE_TMP_SO)
     lines = [
@@ -538,6 +561,13 @@ def _build_remote_cleanup_cmd(clear_unmapped_target: bool = True) -> str:
         "if [ -f \"$p\" ] || [ -L \"$p\" ]; then rm -f \"$p\" && REMOVED=\"$REMOVED $p\"; fi; "
         "done",
     ]
+    if include_configs:
+        cfg_dirs = " ".join(shlex.quote(d) for d in REMOTE_CONFIG_DIRS)
+        lines.append(
+            f"for d in {cfg_dirs}; do "
+            "if [ -d \"$d\" ]; then rmdir \"$d\" 2>/dev/null || true; fi; "
+            "done"
+        )
     if clear_unmapped_target:
         q_dst_regex = shlex.quote(REMOTE_TMP_SO.replace(".", "\\."))
         lines.extend([
@@ -556,9 +586,16 @@ def _build_remote_cleanup_cmd(clear_unmapped_target: bool = True) -> str:
     return "; ".join(lines)
 
 
-def cleanup_remote_artifacts(clear_unmapped_target: bool = True) -> subprocess.CompletedProcess:
-    """清理相机端历史旧插件、临时残留与所有插件日志。"""
-    res = run_cam(["sh", _build_remote_cleanup_cmd(clear_unmapped_target=clear_unmapped_target)], timeout=65.0)
+def cleanup_remote_artifacts(
+    clear_unmapped_target: bool = True,
+    include_configs: bool = False,
+) -> subprocess.CompletedProcess:
+    """清理相机端历史旧插件、临时残留与所有插件日志（include_configs=True 时一并清除私有配置）。"""
+    cmd = _build_remote_cleanup_cmd(
+        clear_unmapped_target=clear_unmapped_target,
+        include_configs=include_configs,
+    )
+    res = run_cam(["sh", cmd], timeout=65.0)
     if res.returncode != 0:
         raise RuntimeError(f"机端清理旧文件/日志失败:\n{res.stdout}\n{res.stderr}".strip())
     return res
@@ -665,7 +702,29 @@ def cmd_disable_preload() -> int:
         print(res.stderr)
     else:
         print("已取消 preload 注入，--reboot 后恢复纯原厂行为。")
+        print("[提示] 如需同时清除插件私有配置文件 (/tmp/zvp_prefs.bin、/setting/zvc、/setting/zvp 与看门狗)，请改用 --uninstall；")
+        print("       若曾启用 5GHz Wi-Fi 或拨杆重映射并需还原原厂 Backup 键值，请在卸载前先在机内点「安全复位」，或用 SD 卡 ZVP_UNINSTALL 重启一次。")
     return res.returncode
+
+
+def cmd_uninstall() -> int:
+    print("正在执行插件彻底卸载：恢复原厂引导并清除私有配置、看门狗、日志与未映射插件...")
+    rc = cmd_disable_preload()
+    if rc != 0:
+        return rc
+    try:
+        res = cleanup_remote_artifacts(clear_unmapped_target=True, include_configs=True)
+    except Exception as exc:
+        print(f"[失败] 清除机端文件与配置失败: {exc}")
+        print_usb_diagnostics(str(exc))
+        return 1
+    out = res.stdout.strip()
+    if out:
+        print(out)
+    if "TARGET_MAPPED=1" in out:
+        print("\n[提示] /log/libzve10plugin.so 当前仍被运行中的 im.elf 映射；请先执行 --reboot 重启脱离注入后，再运行一次 --clean 即可删除该 .so 本体。")
+    print("[成功] 已恢复原厂启动引导并清除插件私有配置。")
+    return 0
 
 
 def _switch_kemco_warm_mode(target_mode: str) -> int:
@@ -762,6 +821,7 @@ def main() -> int:
     parser.add_argument("--stage-tmp", action="store_true", help="清理旧版与日志后原子上传 .so 到 /log/libzve10plugin.so (兼容 2.02/2.03)")
     parser.add_argument("--enable-preload", action="store_true", help="启用 preload 注入 (/setting/mode/dmode=3p)")
     parser.add_argument("--disable-preload", action="store_true", help="恢复默认模式 (/setting/mode/dmode=3)")
+    parser.add_argument("--uninstall", action="store_true", help="彻底卸载：恢复默认引导并清除插件私有配置、看门狗、日志与未映射 .so")
     parser.add_argument("--enable-coldboot", action="store_true", help="备份并切换 kemco.txt warm.mode=0 以开启冷启动持久加载")
     parser.add_argument("--restore-warmboot", action="store_true", help="还原 kemco.txt warm.mode=2 恢复原厂暖启动")
     parser.add_argument("--reset-boot-guard", action="store_true", help="清理 /tmp/zvp_boot_guard 看门狗计数")
@@ -782,6 +842,7 @@ def main() -> int:
         args.enable_coldboot,
         args.restore_warmboot,
         args.reset_boot_guard,
+        args.uninstall,
         args.reboot,
         args.logs,
     ]
@@ -824,6 +885,10 @@ def main() -> int:
             return rc
     if args.disable_preload:
         rc = cmd_disable_preload()
+        if rc != 0:
+            return rc
+    if args.uninstall:
+        rc = cmd_uninstall()
         if rc != 0:
             return rc
     if args.reboot:

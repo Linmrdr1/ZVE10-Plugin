@@ -165,14 +165,24 @@ uv run python tools/probe_zve10_runtime.py --reboot; if ($LASTEXITCODE -eq 0) { 
 
 ## 4. 故障排查与彻底恢复原厂（卸载）
 
-- **用户想要恢复原厂引导 / 卸载插件**：
-  ```powershell
-  uv run python tools/probe_zve10_runtime.py --disable-preload
-  # 若先前启用过 --enable-coldboot 且想同时恢复原厂 warm.mode=2 暖启动：
-  uv run python tools/probe_zve10_runtime.py --restore-warmboot
-  uv run python tools/probe_zve10_runtime.py --reboot
-  ```
-  执行完成后，相机即重启切回原厂 `mode 3` 无注入状态。
+- **用户想要恢复原厂引导 / 彻底卸载插件**：
+  - **推荐（连同 5GHz Wi-Fi / 拨杆重映射等 Backup 键值一并回滚原厂并清除全部配置）**：
+    1. 在相机菜单 `设置与安全` 连续点击两次 `安全复位`，**或**在 SD 卡根目录新建空文件 `ZVP_UNINSTALL`（无后缀名）并正常开机一次（插件门禁会自动回滚 NVRAM Backup 键值、删除 `/tmp/zvp_prefs.bin`、`/setting/zvc/cal.cfg`、`/setting/zvp/`、`/tmp/zvp_boot_guard`、`/log/libzve10plugin.so` 与日志，并恢复 `dmode=3`、清空 `preload`；随后删掉 SD 卡上的 `ZVP_UNINSTALL`）。
+  - **USB 一键彻底卸载（恢复原厂引导并清除私有配置、看门狗与日志）**：
+    ```powershell
+    uv run python tools/probe_zve10_runtime.py --uninstall
+    # 若先前启用过 --enable-coldboot 且想同时恢复原厂 warm.mode=2 暖启动：
+    uv run python tools/probe_zve10_runtime.py --restore-warmboot
+    uv run python tools/probe_zve10_runtime.py --reboot
+    # 若重启前 /log/libzve10plugin.so 仍被运行中的 im.elf 映射而保留，重启后再执行一次 --clean 即可删除 .so 本体：
+    uv run python tools/probe_zve10_runtime.py --clean
+    ```
+  - **仅停用注入但保留用户配置/LUT（便于日后重装）**：
+    ```powershell
+    uv run python tools/probe_zve10_runtime.py --disable-preload
+    uv run python tools/probe_zve10_runtime.py --reboot
+    ```
+  执行完成后，相机即切回原厂 `mode 3` 无注入状态。
 - **诊断注入/看门狗状态或清理崩溃计数**：
   ```powershell
   uv run python tools/probe_zve10_runtime.py --preload-status

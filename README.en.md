@@ -219,9 +219,14 @@ uv run python tools/probe_zve10_runtime.py --reboot
 # 7. View runtime logs (use --reset-boot-guard if watch-dog tripped during testing)
 uv run python tools/probe_zve10_runtime.py --logs
 
-# 8. Disable preload and restore stock boot (plus --restore-warmboot if warm.mode=0 was enabled)
+# 8. Disable preload (keep LUT/cal user configs), or full uninstall (purge configs, watchdog & logs):
 uv run python tools/probe_zve10_runtime.py --disable-preload
+# Full uninstall (if 5GHz Wi-Fi or zoom remap was enabled, run Safe Reset in menu first or place an empty ZVP_UNINSTALL file on SD card & boot once to revert Backup NVRAM keys):
+uv run python tools/probe_zve10_runtime.py --uninstall
 uv run python tools/probe_zve10_runtime.py --restore-warmboot
+uv run python tools/probe_zve10_runtime.py --reboot
+# If /log/libzve10plugin.so was still mapped during --uninstall, run --clean once after reboot to remove the .so binary:
+uv run python tools/probe_zve10_runtime.py --clean
 ```
 
 > **Important**: Never run multiple `camtool` / USB commands concurrently. Always serialize stage, reboot, and log commands.

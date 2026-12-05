@@ -193,8 +193,38 @@ class ProbeRuntimeTests(unittest.TestCase):
             self.assertIn(p, cmd)
         for g in probe.REMOTE_STALE_GLOBS:
             self.assertIn(g, cmd)
+        for cfg in probe.REMOTE_CONFIG_PATHS:
+            self.assertNotIn(cfg, cmd)
         self.assertIn(probe.REMOTE_TMP_SO, cmd)
         self.assertIn("/proc/$PID/maps", cmd)
+
+        cmd_full = probe._build_remote_cleanup_cmd(clear_unmapped_target=True, include_configs=True)
+        for cfg in probe.REMOTE_CONFIG_PATHS:
+            self.assertIn(cfg, cmd_full)
+        for cfg_dir in probe.REMOTE_CONFIG_DIRS:
+            self.assertIn(cfg_dir, cmd_full)
+
+    def test_uninstall_disables_preload_and_cleans_configs(self) -> None:
+        events: list[tuple[str, bool, bool]] = []
+
+        def fake_disable() -> int:
+            events.append(("disable", False, False))
+            return 0
+
+        def fake_cleanup(clear_unmapped_target: bool = True, include_configs: bool = False):
+            events.append(("cleanup", clear_unmapped_target, include_configs))
+            res = mock.MagicMock()
+            res.returncode = 0
+            res.stdout = "CLEANED: /tmp/zvp_prefs.bin\nTARGET_MAPPED=1\n"
+            res.stderr = ""
+            return res
+
+        with mock.patch.object(probe, "cmd_disable_preload", side_effect=fake_disable), \
+             mock.patch.object(probe, "cleanup_remote_artifacts", side_effect=fake_cleanup):
+            rc = probe.cmd_uninstall()
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, [("disable", False, False), ("cleanup", True, True)])
 
     def test_stage_tmp_cleans_before_push_and_clears_logs_after(self) -> None:
         events: list[str] = []
