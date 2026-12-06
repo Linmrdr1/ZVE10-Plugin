@@ -4,12 +4,16 @@ This file retains copyright notices and license texts for third-party code and r
 
 ---
 
-## `ivica00/bionz-x-research` (MTF2 Native Menu, Fn & Playback Touch)
+## `ivica00/bionz-x-research` (MTF2 Native Touch, HdComp0 / Cine422 / BitrateBoost & OpenGate32)
 
-Applies to MTF2-derived portions in:
+Applies to `bionz-x-research`-derived portions (`MTF2`, `mods/hd_comp0/hd_comp0.c`, `mods/cine422/cine422.c`, `mods/bitrate_boost/bitrate_boost.c`, and `mods/open_gate/open_gate.c`) in:
 - `include/zvp_menu_touch.h`
 - `src/zvp_menu_touch.c`
 - `src/zvp_mtf_trampoline.S`
+- `include/zvp_hires.h`
+- `src/zvp_hires.c`
+- `include/zvp_opengate.h`
+- `src/zvp_opengate.c`
 
 Upstream repository: https://github.com/ivica00/bionz-x-research
 

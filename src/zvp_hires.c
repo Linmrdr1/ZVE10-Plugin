@@ -1,3 +1,30 @@
+/*
+ * Portions derived from mods/hd_comp0/hd_comp0.c, mods/cine422/cine422.c, and
+ * mods/bitrate_boost/bitrate_boost.c in https://github.com/ivica00/bionz-x-research:
+ *
+ * MIT License
+ *
+ * Copyright (c) 2026 ivica00
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
 #include "zvp_hires.h"
 #include "zvp_i18n.h"
 
@@ -27,7 +54,7 @@
 
 /* 32 个已在 ZV-E10 2.03 av-cam.bin (ORIL v4, DATA VA=0x64560700) 逐字节核对的补丁位点，
  * 所有位点均位于单 4KiB 物理页内部，不跨页。
- *   - 0..10  : 4.9K 1080p/4K 核心位点 (SSYC 0x2d7 / VFX / APL0 / IMOLA / row 0 / sub 0)
+ *   - 0..10  : 4.9K 1080p/4K 核心位点 (SSYC 0x2d7 / AIC 仲裁优先级 / APL0 / IMOLA / row 0 / sub 0)
  *   - 11..16 : .bss SSYC HD 3 组缓冲槽 (0x295 -> 0x2d9, comp=1 -> 0，仅 HD 4:2:2 使用)
  *   - 17..25 : HD rows 12/13/14 (29.97p / 25p / 23.98p) 与副表
  *   - 26..31 : 4K rows 1/4 (25p / 23.98p) 与副表（在 HD 4:2:2 模式下防误录联动） */
@@ -38,13 +65,13 @@ static const zvp_hires_site_t k_hires_sites[ZVP_HIRES_SITE_COUNT] = {
         { 0x01u, 0x00u, 0x00u, 0x00u },
         { 0x00u, 0x00u, 0x00u, 0x00u }
     },
-    /* 1. VFX 传输格式 1（压缩 4:2:0 -> 未压缩 UYVY 4:2:2） */
+    /* 1. AIC 总线仲裁器优先级 1 */
     {
         0x0395AED2u, 6u,
         { 0x04u, 0x22u, 0x12u, 0x92u, 0x03u, 0x32u },
         { 0x06u, 0x22u, 0x12u, 0x92u, 0x01u, 0x32u }
     },
-    /* 2. VFX 传输格式 2（压缩 4:2:0 -> 未压缩 UYVY 4:2:2） */
+    /* 2. AIC 总线仲裁器优先级 2 */
     {
         0x0395AFECu, 6u,
         { 0x04u, 0x22u, 0x24u, 0x92u, 0x03u, 0x32u },
@@ -386,7 +413,7 @@ static const uint8_t *hires_want_bytes(const zvp_hires_site_t *s,
         return s->patched;
     }
 
-    /* HD 8-bit 4:2:0 (100/150/200M): 不碰 4K、VFX、APL0、IMOLA 与 SSYC .bss，仅改 HD rows 12..14 */
+    /* HD 8-bit 4:2:0 (100/150/200M): 不碰 4K、AIC、APL0、IMOLA 与 SSYC .bss，仅改 HD rows 12..14 */
     if (!d.is_422) {
         if (hires_site_is_hd_prof(idx))   return k_prof_420_l51;
         if (hires_site_is_hd_rate20(idx)) return k_rate20_tiers[d.tier];

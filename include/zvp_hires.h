@@ -12,6 +12,31 @@ extern "C" {
 /* ============================================================================
  * ZV-E10 4.9K 超采 1080p + 10-bit 4:2:2 + 147M RAM-only 控制模块
  *
+ * Portions derived from mods/hd_comp0/hd_comp0.c, mods/cine422/cine422.c, and
+ * mods/bitrate_boost/bitrate_boost.c in https://github.com/ivica00/bionz-x-research:
+ *
+ * MIT License
+ *
+ * Copyright (c) 2026 ivica00
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
  * 1. 4.9K 超采模式 (ZVP_HIRES_MODE_49K_*):
  *   在相机处于 XAVC S 4K 30p (29.97p, 100M) 档位时，前端保持 4.9K (4896x2760)
  *   无合并读出，将 4K 编码管线切换为 1080p 8/10-bit 4:2:2 (100/150/200M) 或 4K 150M。
