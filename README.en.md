@@ -9,6 +9,7 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
 <p>
   <img src="https://img.shields.io/badge/Camera-Sony%20ZV--E10%20(Gen%201)-black?style=flat-square" height="20" alt="Target Camera">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=flat-square" height="20" alt="GPL-3.0 License"></a>
+  <a href="https://nolan2628.github.io/ZVE10-Looks/"><img src="https://img.shields.io/badge/ZVE10--Looks-Online%20Look%20Hub-e06d53?style=flat-square" height="20" alt="Online Look Hub"></a>
   <a href="https://github.com/nolan2628/ZVE10-Plugin/stargazers"><img src="https://img.shields.io/github/stars/nolan2628/ZVE10-Plugin?style=flat-square" height="20" alt="GitHub Stars"></a>
   <a href="https://github.com/nolan2628/ZVE10-Plugin/issues"><img src="https://img.shields.io/github/issues/nolan2628/ZVE10-Plugin?style=flat-square" height="20" alt="GitHub Issues"></a>
   <a href="https://discord.gg/wdF3y3xCYR"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=flat-square&logo=discord&logoColor=white" height="20" alt="Discord"></a>
@@ -17,7 +18,7 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
 
 **English** · [简体中文](README.md) · [Tiếng Việt](README.vi.md)
 
-[Key Features](#-key-features) · [For AI Agents](#-if-you-are-an-ai-agent-start-here) · [User Guide](#-user-guide) · [Feature Roadmap](#-feature-roadmap) · [Safety](#-safety--recovery) · [Developer Guide](#️-installation--developer-guide) · [Community](#-community) · [Sponsor](#sponsor) · [Acknowledgments](#-acknowledgments)
+[Key Features](#-key-features) · [For AI Agents](#-if-you-are-an-ai-agent-start-here) · [User Guide](#-user-guide) · [Online Look Hub](https://nolan2628.github.io/ZVE10-Looks/) · [Feature Roadmap](#-feature-roadmap) · [Safety](#-safety--recovery) · [Developer Guide](#️-installation--developer-guide) · [Community](#-community) · [Sponsor](#sponsor) · [Acknowledgments](#-acknowledgments)
 
 </div>
 
@@ -28,8 +29,8 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
 > [!NOTE]
 > This plugin is under active development. Released features have been verified on real camera hardware; other entries in the menu are placeholders for upcoming updates.
 
-- 🎨 **Film Color Filters & 2D Color Pad**: 78 card-free built-in presets (Default 56 / Fuji 12 / ARRI 10), 9-axis real-time tuning, and SD card hot-import; long-press `Fn` for a live 2D Color/Tone & WB Shift pad baked directly into SOOC shots.
-- 🎞️ **4.9K Oversampling & 3:2 Open Gate**: Unlocks 4.9K oversampling (1080p 8-bit/10-bit 4:2:2 & 4K 8-bit 4:2:0; in-camera playback preview currently supports 8-bit 4:2:0 only, 4:2:2 requires PC playback) plus 5.1K/4.1K 3:2 Open Gate and full-FOV 2K modes in RAM without touching flash.
+- 🎨 **Film Color Filters & 2D Color Pad**: 78 card-free built-in presets (Default 56 / Fuji 12 / ARRI 10), 9-axis real-time tuning, and SD card hot-import; visit the [ZVE10-Looks Online Hub](https://nolan2628.github.io/ZVE10-Looks/) to preview looks in-browser, bundle custom `.zplook` packs, or share your own recipes; long-press `Fn` for a live 2D Color/Tone & WB Shift pad baked directly into SOOC shots.
+- 🎞️ **4.9K Oversampling, Full-FOV Binning & 3:2 Open Gate**: Unlocks 4.9K oversampling (1080p 8-bit/10-bit 4:2:2 & 4K 8-bit 4:2:0), **Full-FOV Binning 1080p** (12-bit `3×3` hardware binning with reduced rolling shutter and full `1.00×` APS-C FOV in `24p/25p/30p`, supporting `8-bit 4:2:0` and `8/10-bit 4:2:2`; in-camera playback supports `8-bit 4:2:0` only, `4:2:2` requires PC playback) plus 5.1K/4.1K 3:2 Open Gate and full-FOV 2K modes in RAM without touching flash.
 - 👆 **Full Stock Menu, Fn & Playback Touch**: Adds native touch navigation to the Gen 1 ZV-E10, including menu paging, popup lists, and playback swipe, double-tap zoom, and drag panning.
 - 🖥️ **LCD-Only Display Calibration**: Tunes rear-LCD color (temperature, tint, curves, presets, and one-tap compare) without altering recorded JPG/RAW stills or video files.
 - 🔊 **Custom Shutter Sounds & Zoom Lever Remap**: Per-frame burst shutter sounds via built-in or SD card `.WAV` files, plus 11 custom shortcuts mapped independently to the W/T zoom lever.
@@ -73,19 +74,30 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
 > [!TIP]
 > **Audio Requirements**: Use standard **uncompressed PCM WAV** files (`8/16/24/32-bit`, mono or stereo, `8000–192000 Hz`). Keep each file **under 1 MB and 5 seconds** (`0.1s – 1.5s` works best for continuous shooting).
 
-### 3. Hot-Importing Custom Filter Bundles
-1. Copy `ZPLOOK01`-formatted `.zplook` filter bundles (trained with [tools/train_zve10_look.py](tools/train_zve10_look.py) and packed via [tools/pack_zplook.py](tools/pack_zplook.py)) onto your SD card under any of these folders (the first path is recommended):
+### 3. Getting & Hot-Importing Custom Filter Bundles
+> [!TIP]
+> **🌐 [Online Look Hub / Get More `.zplook` Looks](https://nolan2628.github.io/ZVE10-Looks/)**: Preview looks across 4 reference scenes or on your own ZV-E10 photos right in your browser (4-channel hardware response simulation), check up to 64 looks to export a custom `.zplook` bundle, or submit your own creations via Issue/PR!
+
+1. Export a `.zplook` bundle from the [Online Look Hub](https://nolan2628.github.io/ZVE10-Looks/)—or train and pack your own `ZPLOOK01` bundle using [tools/train_zve10_look.py](tools/train_zve10_look.py) and [tools/pack_zplook.py](tools/pack_zplook.py)—then copy it onto your SD card under any of these folders (the first path is recommended):
    ```text
    /ZVP/
    /PRIVATE/SONY/PRO/LUT/
    ```
 2. Open the **Filter (滤镜)** tab in the plugin menu and tap the **SD Import icon** on the far right of the top bar to scan, validate, and hot-load custom `.zplook` bundles, or switch between **内置默认 (56 looks)**, **内置富士12 (12 looks)**, and **内置阿莱10 (10 looks)** at the bottom of the list anytime.
 
-### 4. Native Stock Menu & Fn Touch Control
+### 4. Sampling Recording (4.9K Oversampling & Full-FOV Binning 1080p)
+Open the **Sample (`采样`)** tab in the plugin menu to switch readout and encoding pipelines in RAM for different shooting scenarios:
+- **4.9K Oversampling (`4.9K -> 1080p` / `4K`)**: Set the camera movie mode to **XAVC S 4K 30p (29.97p)**. Keeps non-binned 4.9K sensor readout and switches encoding to **1080p `8-bit/10-bit 4:2:2` (`100M/150M/200M`)** or **4K `8-bit 4:2:0` (`150M`)**.
+- **Full-FOV Binning 1080p (Mode 10 Hardware `3×3` Binning)**: Set the camera movie mode to **XAVC S HD 24p / 25p / 30p**. Enables 12-bit `3×3` hardware pixel binning (`1996×1332`) cropped centrally to `1996×1122` for a **`1.00×` full-width APS-C 16:9 field of view**, **significantly reducing rolling shutter distortion** during fast pans, handheld tracking, or low-light shooting:
+  - Choose frame rate (`24p` / `25·30p`), bit depth (`8-bit` / `10-bit`), chroma subsampling (`4:2:0` / `4:2:2`), and bitrate in the popup selector:
+    - **`8-bit 4:2:0` (`100M / 150M / 200M`)**: Supports **in-camera playback preview**.
+    - **`8-bit / 10-bit 4:2:2` (`50M / 100M / 150M / 200M`)**: Richer color fidelity for grading; **requires PC playback** (not supported in camera playback).
+
+### 5. Native Stock Menu & Fn Touch Control
 - Whenever the plugin overlay is hidden, you can directly touch and swipe the stock **MENU** (tabs, page dots, horizontal swipe paging, rows, level-2 popups) and **Fn** 2×6 quick tiles.
 - You can toggle **原厂菜单/Fn触控 (Native Menu/Fn Touch)** on or off anytime inside **Settings (设置)**.
 
-### 5. Included Lens Test Charts & Color Calibration Targets (`tools/`)
+### 6. Included Lens Test Charts & Color Calibration Targets (`tools/`)
 Four ready-to-use test and calibration images are included directly under [`tools/`](tools/) so you can use them right away without generating them yourself:
 - **Lens Sharpness, Distortion & Micro-Contrast Charts** (generated by [`tools/gen_lens_test_chart.py`](tools/gen_lens_test_chart.py), featuring ISO 12233-style slanted edges, Siemens stars, distortion grids, and grayscale ramps):
   - [`tools/lens_chart_3840x2160_16x9.png`](tools/lens_chart_3840x2160_16x9.png): Lossless 16:9 4K monitor full-screen chart for testing sharpness/distortion or comparing Oversampling modes.
@@ -102,10 +114,10 @@ The main menu currently contains **10 entries**, with **Super Burst (`超级连�
 
 | # | Menu Entry | Status | Description |
 | :---: | :--- | :---: | :--- |
-| 1 | **Filter (`滤镜`)** | ✅ Ready | In-memory color pipeline: 56-look Default + 12-look Fuji + 10-look ARRI built-ins, 9-axis tuning, Palette/WB pad, SD `.zplook` hot-import |
+| 1 | **Filter (`滤镜`)** | ✅ Ready | In-memory color pipeline: 56-look Default + 12-look Fuji + 10-look ARRI built-ins, 9-axis tuning, Palette/WB pad, SD `.zplook` hot-import ([Online Look Hub](https://nolan2628.github.io/ZVE10-Looks/)) |
 | 2 | **Shutter Sound (`快门音`)** | ✅ Ready | 2 built-in presets, SD WAV, per-frame burst trigger, and shooting mini widget |
 | 3 | **Aspect Ratio (`比例`)** | ✅ Ready | 12 framing ratio masks, adjustable opacity, and rule-of-thirds guides |
-| 4 | **Oversampling (`超采`)** | ✅ Ready | 4.9K oversampling modes: 1080p `8-bit/10-bit 422 (100M/150M/200M)` and 4K `8-bit 420 (150M)` with popup selector, RAM-only patch (**in-camera playback preview currently supports 8-bit 4:2:0 only; 4:2:2 requires PC playback**) |
+| 4 | **Sample (`采样`)** | ✅ Ready | **4.9K Oversampling** (1080p `8/10-bit 422 100/150/200M`, 4K `8-bit 420 150M`) & **Full-FOV Binning 1080p** (Mode 10 `3×3` hardware binning, low rolling shutter 1.00× full width `24p/30p`: `8-bit 420 100-200M`, `8/10-bit 422 50-200M`), RAM-only (**8-bit 4:2:0 plays back in camera; 4:2:2 requires PC playback**) |
 | 5 | **Open Gate (`片门`)** | ✅ Ready | 3:2 Open Gate modes: `5.1K / 4.1K True 3:2` and full-FOV `1.00×` 2K `24p` / `25/30p` (RAM-only patch) |
 | 6 | **Color Cal (`校色`)** | ✅ Ready | 11-bit LCD-only display calibration (per-brightness tone curves, native brightness control, 8 axes, 5 presets, one-tap compare, `.data` source patching) |
 | 7 | **Zoom Lever (`拨杆`)** | ✅ Ready | 11 custom actions mapped independently to W/T zoom lever ends (stock playback zoom preserved) |
