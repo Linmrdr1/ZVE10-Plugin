@@ -320,10 +320,45 @@ static uint32_t process_long_press_key(bool *io_is_down,
     return was_down ? replay_act : ZVP_ACT_NONE;
 }
 
+bool zvp_input_is_power_keycode(uint32_t keycode)
+{
+    return (keycode & 0xFFFFFFF0u) == ZVP_KEY_POWER;
+}
+
+bool zvp_input_is_sensor_noise_keycode(uint32_t keycode)
+{
+    /* 0x150780c0 / 0x15078300 等为电子水平仪/机身姿态传感器事件，非用户按键 */
+    return (keycode & 0xFFFF8000u) == 0x15078000u;
+}
+
+bool zvp_input_step_power_state(volatile bool *io_power_off_seen,
+                                uint32_t keycode,
+                                uint32_t w2)
+{
+    if (!io_power_off_seen) {
+        return false;
+    }
+    if (zvp_input_is_power_keycode(keycode)) {
+        if (w2 != 0u) {
+            __atomic_store_n(io_power_off_seen, true, __ATOMIC_RELEASE);
+            return false;
+        }
+        __atomic_store_n(io_power_off_seen, false, __ATOMIC_RELEASE);
+        return true;
+    }
+    if (__atomic_load_n(io_power_off_seen, __ATOMIC_ACQUIRE) &&
+        keycode != 0u &&
+        !zvp_input_is_sensor_noise_keycode(keycode)) {
+        __atomic_store_n(io_power_off_seen, false, __ATOMIC_RELEASE);
+        return true;
+    }
+    return false;
+}
+
 static bool is_passthrough_hw_key(uint32_t keycode)
 {
     /* 快门半按/全按与电源关机开关（覆盖 0x15010010..0x1501001F）在任何状态下直通原厂 */
-    return (keycode & 0xFFFFFFF0u) == ZVP_KEY_POWER ||
+    return zvp_input_is_power_keycode(keycode) ||
            keycode == 0x15010020u || keycode == 0x15010030u ||
            keycode == 0x15010230u || keycode == 0x15010290u;
 }
@@ -393,7 +428,7 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
     }
 
     /* 电源开关/关机键最高优先级直通系统：菜单开启时顺手关闭并刷盘配置，绝不置位 CONSUME_SYS */
-    if ((keycode & 0xFFFFFFF0u) == ZVP_KEY_POWER) {
+    if (zvp_input_is_power_keycode(keycode)) {
         if (st->menu_visible) {
             st->menu_visible = false;
             return ZVP_ACT_CLOSE_MENU;

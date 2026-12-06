@@ -352,6 +352,22 @@ static void test_input_c1_and_flip(void)
     assert(!st.menu_visible);
     assert(zvp_input_process_key(&st, ZVP_KEY_POWER, false, 2740) == ZVP_ACT_NONE);
     assert(zvp_input_process_key(&st, 0x15010012u, true, 2745) == ZVP_ACT_NONE);
+
+    /* 4c. 关机瞬态静默状态机：关机置位后传感器噪声/0码维持静默，电源复位或实体按键唤醒恢复 */
+    volatile bool pwr_off_seen = false;
+    assert(!zvp_input_step_power_state(&pwr_off_seen, 0x150780c0u, 1u));
+    assert(!pwr_off_seen);
+    assert(!zvp_input_step_power_state(&pwr_off_seen, ZVP_KEY_POWER, 1u));
+    assert(pwr_off_seen);
+    assert(!zvp_input_step_power_state(&pwr_off_seen, 0x150780c0u, 1u));
+    assert(!zvp_input_step_power_state(&pwr_off_seen, 0u, 0u));
+    assert(pwr_off_seen);
+    assert(zvp_input_step_power_state(&pwr_off_seen, ZVP_KEY_C1_DEFAULT, 1u));
+    assert(!pwr_off_seen);
+    assert(!zvp_input_step_power_state(&pwr_off_seen, 0x15010012u, 1u));
+    assert(pwr_off_seen);
+    assert(zvp_input_step_power_state(&pwr_off_seen, 0x15010012u, 0u));
+    assert(!pwr_off_seen);
     /* 重新按 C1 打开菜单继续后续滚轮与触摸测试 */
     assert((zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 2750) & ZVP_ACT_DEFER_C1) != 0u);
     assert((zvp_input_tick(&st, 3260) & ZVP_ACT_TOGGLE_MENU) != 0u);

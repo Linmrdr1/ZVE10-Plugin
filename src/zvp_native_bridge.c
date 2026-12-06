@@ -90,6 +90,10 @@ uint64_t zvp_monotonic_ms(void)
 
 void zvp_logf(const char *fmt, ...)
 {
+    /* 关机瞬态及退出析构阶段立即暂停 /log/ 与 fsync 落盘，防止快关快开时与系统抢占闪存 */
+    if (zvp_runtime_is_power_quiescing()) {
+        return;
+    }
     char buf[384];
     int prefix_len = snprintf(buf, sizeof(buf), "[zvp %llu] ",
                               (unsigned long long)zvp_monotonic_ms());
@@ -1398,6 +1402,9 @@ static int lut_plat_read_file(const char *path, void *buf, size_t cap, size_t *o
 
 static int lut_plat_atomic_write_file(const char *dir, const char *path, const void *buf, size_t len)
 {
+    if (zvp_runtime_is_power_quiescing()) {
+        return 0;
+    }
     if (!dir || !path || !buf || len == 0u) {
         return -EINVAL;
     }

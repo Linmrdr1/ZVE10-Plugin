@@ -510,6 +510,7 @@ typedef struct zvp_runtime {
 
 zvp_runtime_t *zvp_runtime_get(void);
 bool zvp_runtime_is_bypassed(void);
+bool zvp_runtime_is_power_quiescing(void);
 void zvp_runtime_save_prefs(void);
 void zvp_runtime_reset_prefs(void);
 int  zvp_runtime_sync_zoom_backup(void);

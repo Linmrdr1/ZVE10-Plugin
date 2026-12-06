@@ -292,6 +292,11 @@ bool zvp_input_point_in_mini(const zvp_input_state_t *st, int16_t x, int16_t y);
 bool zvp_input_point_in_any_float(const zvp_input_state_t *st, int16_t x, int16_t y);
 
 /* 返回 ZVP_ACT_* 组合掩码；若包含 ZVP_ACT_TOGGLE_MENU 则需要切换菜单显隐 */
+bool zvp_input_is_power_keycode(uint32_t keycode);
+bool zvp_input_is_sensor_noise_keycode(uint32_t keycode);
+bool zvp_input_step_power_state(volatile bool *io_power_off_seen,
+                                uint32_t keycode,
+                                uint32_t w2);
 uint32_t zvp_input_process_key(zvp_input_state_t *st,
                                uint32_t keycode,
                                bool is_press,

@@ -63,9 +63,15 @@ bool zvp_runtime_is_bypassed(void)
     return should_bypass_all();
 }
 
+bool zvp_runtime_is_power_quiescing(void)
+{
+    return __atomic_load_n(&g_rt.shutting_down, __ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE);
+}
+
 bool zvp_runtime_should_handle_native_touch(void)
 {
-    return g_rt.plugin_active && !g_rt.shutting_down && !should_bypass_all() &&
+    return g_rt.plugin_active && !zvp_runtime_is_power_quiescing() && !should_bypass_all() &&
            g_rt.native_menu_touch_enabled &&
            !g_rt.input.menu_visible && !g_rt.input.mini_touch_active;
 }
@@ -352,6 +358,9 @@ static bool prefs_is_valid_buf(const zvp_prefs_disk_t *cfg, ssize_t read_len)
 
 void zvp_runtime_save_prefs(void)
 {
+    if (zvp_runtime_is_power_quiescing()) {
+        return;
+    }
     zvp_prefs_disk_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.magic = ZVP_PREFS_MAGIC;
@@ -931,7 +940,7 @@ static void zvp_on_preload_init(void)
 __attribute__((destructor))
 static void zvp_on_process_exit(void)
 {
-    g_rt.shutting_down = true;
+    __atomic_store_n(&g_rt.shutting_down, true, __ATOMIC_RELEASE);
     (void)zvp_color_cal_shutdown_reset(&g_rt.color_cal, false);
     (void)zvp_craw_shutdown(&g_rt.craw);
     (void)zvp_hires_shutdown(&g_rt.hires);
@@ -945,6 +954,10 @@ static void zvp_on_process_exit(void)
 void zvp_runtime_handle_action_mask(uint32_t act_mask)
 {
     if (!g_rt.plugin_active) {
+        return;
+    }
+    bool quiescing = zvp_runtime_is_power_quiescing();
+    if (quiescing && !(act_mask & ZVP_ACT_CLOSE_MENU)) {
         return;
     }
     if (act_mask & ZVP_ACT_TOGGLE_MENU) {
@@ -962,12 +975,17 @@ void zvp_runtime_handle_action_mask(uint32_t act_mask)
         }
         zvp_ui_set_visible(&g_rt.ui, g_rt.input.menu_visible);
     } else if (act_mask & ZVP_ACT_CLOSE_MENU) {
-        zvp_logf("menu_close -> visible=0");
-        (void)zvp_lut_flush_pending_cfg(&g_rt.lut);
-        (void)zvp_color_cal_flush_cfg(&g_rt.color_cal);
+        if (!quiescing) {
+            zvp_logf("menu_close -> visible=0");
+            (void)zvp_lut_flush_pending_cfg(&g_rt.lut);
+            (void)zvp_color_cal_flush_cfg(&g_rt.color_cal);
+        }
         g_rt.lvgl.cur_touch_pressed = false;
         g_rt.tp_head = g_rt.tp_tail;
         zvp_ui_set_visible(&g_rt.ui, false);
+        if (quiescing) {
+            return;
+        }
     }
 
     if (act_mask & ZVP_ACT_TOGGLE_PALETTE) {
@@ -1071,7 +1089,7 @@ static void trigger_visual_resume(const char *reason)
 
 static void process_lut_resume_and_watchdog(uint64_t now)
 {
-    if (!g_rt.plugin_active || g_rt.shutting_down ||
+    if (!g_rt.plugin_active || zvp_runtime_is_power_quiescing() ||
         !g_rt.boot_evaluated || !g_rt.lut.bundle_ready) {
         return;
     }
@@ -1474,6 +1492,9 @@ static void runtime_on_animate_at(uint64_t now)
     }
 
     /* LUT / 调色盘防抖延迟落盘 (600ms 无新切换时写入，避免点选/拖拽触发闪存 I/O 卡顿) */
+    if (zvp_runtime_is_power_quiescing()) {
+        return;
+    }
     if (g_rt.lut.cfg_dirty && !g_rt.lut.fine_editing &&
         g_rt.lut_cfg_dirty_ms != 0u && now >= g_rt.lut_cfg_dirty_ms &&
         (now - g_rt.lut_cfg_dirty_ms) >= 600u) {
@@ -1600,7 +1621,7 @@ static bool runtime_needs_fast_tick(const zvp_runtime_t *rt, uint64_t now)
 
 void zvp_runtime_ui_frame_tick(void)
 {
-    if (g_rt.shutting_down || should_bypass_all()) {
+    if (__atomic_load_n(&g_rt.shutting_down, __ATOMIC_ACQUIRE) || should_bypass_all()) {
         return;
     }
 
@@ -1608,6 +1629,14 @@ void zvp_runtime_ui_frame_tick(void)
     if (g_rt.ui_tid == 0) {
         g_rt.ui_tid = tid;
     } else if (tid != g_rt.ui_tid) {
+        return;
+    }
+
+    if (__atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE)) {
+        /* 关机瞬态静默：降回默认 30Hz 节奏，冻结防抖刷盘、/dev/mem 轮询与日志写入 */
+        if (g_rt.bridge.ws_fast_active) {
+            zvp_bridge_set_fast_cadence(&g_rt.bridge, false);
+        }
         return;
     }
 
@@ -1705,7 +1734,7 @@ void zvp_runtime_ui_frame_tick(void)
 
 static void ui_thread_bootstrap_if_needed(void)
 {
-    if (g_rt.shutting_down || should_bypass_all()) {
+    if (zvp_runtime_is_power_quiescing() || should_bypass_all()) {
         return;
     }
     if (g_rt.bridge.ticker_ready || g_rt.bridge.ticker_failed) {
@@ -1885,8 +1914,7 @@ static bool is_shutter_event_id(unsigned long ev_id)
 
 static bool is_power_event_id(unsigned long ev_id)
 {
-    uint32_t c = (uint32_t)ev_id;
-    return (c & 0xFFFFFFF0u) == ZVP_KEY_POWER;
+    return zvp_input_is_power_keycode((uint32_t)ev_id);
 }
 
 static bool is_touch_event_id(unsigned long ev_id)
@@ -1898,13 +1926,12 @@ static bool is_touch_event_id(unsigned long ev_id)
 
 static bool is_sensor_noise_event_id(uint32_t ev_id)
 {
-    /* 0x150780c0 / 0x15078300 等为电子水平仪/机身姿态传感器事件，非用户按键 */
-    return (ev_id & 0xFFFF8000u) == 0x15078000u;
+    return zvp_input_is_sensor_noise_keycode(ev_id);
 }
 
 static void trigger_shutter_sound_if_enabled(uint64_t now)
 {
-    if (!g_rt.plugin_active || !g_rt.shutter_sound_enabled) {
+    if (!g_rt.plugin_active || !g_rt.shutter_sound_enabled || zvp_runtime_is_power_quiescing()) {
         return;
     }
     if (zvp_shutter_should_play_on_key(&g_rt.shutter_burst, now)) {
@@ -1921,7 +1948,8 @@ bool zvp_runtime_on_exposure_osal_msg(uint32_t msg_id,
 {
     (void)msg_id;
     (void)src_tag;
-    if (!g_rt.plugin_active || !g_rt.shutter_sound_enabled || should_bypass_all()) {
+    if (!g_rt.plugin_active || !g_rt.shutter_sound_enabled ||
+        should_bypass_all() || zvp_runtime_is_power_quiescing()) {
         return false;
     }
     zvp_shutter_exp_pkt_t exp_pkt;
@@ -1980,16 +2008,7 @@ static uint32_t dispatch_event_fast(const zvp_infra_input_event_t *ev)
 
     uint32_t keycode = ev->w0;
     uint64_t now = zvp_monotonic_ms();
-    if (is_power_event_id(keycode)) {
-        if (ev->w2 != 0u) {
-            g_rt.power_off_seen = true;
-        } else {
-            g_rt.power_off_seen = false;
-            g_rt.power_resume_ms = now;
-            __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
-        }
-    } else if (g_rt.power_off_seen && keycode != 0u && !is_sensor_noise_event_id(keycode)) {
-        g_rt.power_off_seen = false;
+    if (zvp_input_step_power_state(&g_rt.power_off_seen, keycode, ev->w2)) {
         g_rt.power_resume_ms = now;
         __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
     }
